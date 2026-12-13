@@ -1,48 +1,61 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.borgels/mcp-server-example",
-  "title": "Example",
-  "description": "Unofficial MCP server for the Example API.",
+  "name": "io.github.borgels/mcp-server-odoo",
+  "title": "Odoo",
+  "description": "Odoo: sales, invoicing, purchase, stock, CRM, projects and HR, with fixed limits.",
   "repository": {
-    "url": "https://github.com/borgels/mcp-server-example",
+    "url": "https://github.com/borgels/mcp-server-odoo",
     "source": "github"
   },
-  "version": "0.8.1",
+  "version": "0.1.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "mcp-server-example",
-      "version": "0.8.1",
+      "identifier": "mcp-server-odoo",
+      "version": "0.1.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
-          "name": "EXAMPLE_API_KEY",
-          "description": "API key for the Example API.",
+          "name": "ODOO_API_KEY",
+          "description": "API key of the Odoo user the server acts as.",
           "isRequired": true,
           "isSecret": true
         },
         {
-          "name": "EXAMPLE_BASE_URL",
-          "description": "Base URL of the Example API.",
+          "name": "ODOO_BASE_URL",
+          "description": "Your Odoo address (Odoo Online, Odoo.sh or your own server).",
           "isRequired": true,
-          "placeholder": "https://api.vendor.test/v1"
+          "placeholder": "https://your-company.odoo.com"
         },
         {
-          "name": "EXAMPLE_ENABLE_WRITES",
+          "name": "ODOO_DATABASE",
+          "description": "Database name (needed for Odoo 17 and 18, or several databases)."
+        },
+        {
+          "name": "ODOO_LOGIN",
+          "description": "Login of the key's user (needed for Odoo 17 and 18)."
+        },
+        {
+          "name": "ODOO_PROTOCOL",
+          "description": "auto, json2 (Odoo 19+) or jsonrpc (Odoo 17 and 18).",
+          "default": "auto"
+        },
+        {
+          "name": "ODOO_ENABLE_WRITES",
           "description": "Enable the write tools.",
           "format": "boolean",
           "default": "false"
         },
         {
-          "name": "EXAMPLE_DISABLED_TOOLS",
+          "name": "ODOO_DISABLED_TOOLS",
           "description": "Comma-separated tool names to disable."
         },
         {
-          "name": "EXAMPLE_AUDIT_LOG",
+          "name": "ODOO_AUDIT_LOG",
           "description": "Path of the JSONL audit log. Write tools refuse to run if it cannot be written.",
           "format": "filepath"
         }
