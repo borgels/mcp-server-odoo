@@ -10,6 +10,7 @@ import {
   idOf,
   ISO_DATE,
   num,
+  ownEmployeeId,
   readOne,
   ref,
   refShape,
@@ -122,7 +123,8 @@ export async function listTimeOff(
   input: { toApprove?: boolean; from?: string; to?: string; employeeId?: number; departmentId?: number; limit?: number; offset?: number },
 ) {
   const domain: Domain = [];
-  if (input.toApprove) domain.push(['state', 'in', ['confirm', 'validate1']]);
+  // Refused and cancelled requests are not absence; by default only requests waiting and leave approved are listed.
+  domain.push(['state', 'in', input.toApprove ? ['confirm', 'validate1'] : ['confirm', 'validate1', 'validate']]);
   if (input.from) domain.push(['date_to', '>=', `${input.from} 00:00:00`]);
   if (input.to) domain.push(['date_from', '<=', `${input.to} 23:59:59`]);
   if (input.employeeId) domain.push(['employee_id', '=', input.employeeId]);
@@ -136,6 +138,44 @@ export const leaveTypesShape = { types: z.array(z.object({ id: z.string(), name:
 export async function listLeaveTypes(client: UpstreamClient) {
   const { rows } = await searchPage(client, 'hr.leave.type', [], ['name', 'requires_allocation'], { limit: 100 });
   return { types: rows.map(r => ({ id: idOf(r), name: text(r.name), requiresAllocation: r.requires_allocation === 'yes' || r.requires_allocation === true })) };
+}
+
+export const timeOffBalanceShape = {
+  balances: z.array(
+    z
+      .object({
+        type: refShape,
+        unit: z.string().nullable().describe('day or hour.'),
+        allocated: z.number().nullable(),
+        taken: z.number().nullable(),
+        remaining: z.number().nullable().describe('What is left, counting requests that wait for approval.'),
+      })
+      .strict(),
+  ),
+};
+
+/**
+ * The key's own user's balance per kind of time off (allocated, taken, left), as Odoo computes it for the employee on
+ * the leave types. Only types that need an allocation have a balance.
+ */
+export async function myTimeOffBalance(client: UpstreamClient, input: { uid: number }) {
+  const employeeId = await ownEmployeeId(client, input.uid);
+  const { rows } = await searchPage(
+    client,
+    'hr.leave.type',
+    [['requires_allocation', '=', 'yes']],
+    ['name', 'request_unit', 'max_leaves', 'leaves_taken', 'virtual_remaining_leaves'],
+    { limit: 100, context: { employee_id: employeeId } },
+  );
+  return {
+    balances: rows.map(r => ({
+      type: { id: idOf(r), name: text(r.name) },
+      unit: text(r.request_unit) === 'hour' ? 'hour' : text(r.request_unit) ? 'day' : null,
+      allocated: num(r.max_leaves),
+      taken: num(r.leaves_taken),
+      remaining: num(r.virtual_remaining_leaves),
+    })),
+  };
 }
 
 /** Ask for time off for the key's own user. Odoo takes the user's own employee and sends it for approval. */
@@ -156,7 +196,7 @@ async function leaveForDecision(client: UpstreamClient, id: number, uid: number)
     throw new Error('Nobody decides their own time off through this server; another approver does it.');
   }
   if (leave.state !== 'confirm' && leave.state !== 'validate1') {
-    throw new Error(`Only a request waiting for approval can be decided; this one is ${String(leave.state)}.`);
+    throw new Error('Only a request waiting for approval can be decided.');
   }
   return leave;
 }

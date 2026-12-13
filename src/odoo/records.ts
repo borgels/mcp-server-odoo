@@ -21,7 +21,13 @@ export const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 /** How many records a list tool reads at most, and how many a summary reads before it says it was cut short. */
 export const MAX_LIST_LIMIT = 200;
 export const DEFAULT_LIST_LIMIT = 50;
-export const SUMMARY_READ_LIMIT = 2000;
+/** Records read per page for a summary. */
+export const SUMMARY_PAGE = 2000;
+/**
+ * The most records a summary reads, page by page, before it stops and says it is not complete (`truncated`). Summed in
+ * code rather than with read_group, whose name and form differ between Odoo 17, 18, 19 and 20.
+ */
+export const SUMMARY_READ_LIMIT = 50_000;
 
 export const refShape = z.object({ id: z.string(), name: z.string().nullable() }).strict().nullable();
 export type Ref = z.infer<typeof refShape>;
@@ -130,8 +136,9 @@ export function records(value: unknown): OdooRecord[] {
   return [];
 }
 
+/** A record's id as text. Only a whole number is taken; anything else from upstream becomes "?", never its text. */
 export function idOf(record: OdooRecord): string {
-  return typeof record.id === 'number' ? String(record.id) : String(record.id ?? '');
+  return typeof record.id === 'number' && Number.isInteger(record.id) ? String(record.id) : '?';
 }
 
 /** A term of a domain as Odoo takes it. */
@@ -169,7 +176,11 @@ export async function searchPage(
   return { rows: rows.slice(0, limit), more: rows.length > limit };
 }
 
-/** Every record of a domain up to SUMMARY_READ_LIMIT, for a summary; `truncated` when there were more. */
+/**
+ * Every record of a domain, read in pages of SUMMARY_PAGE up to SUMMARY_READ_LIMIT, for a summary; `truncated` when
+ * there were more (the totals then cover only what was read, and the answer says so). The order ends in the id, so the
+ * pages neither skip nor repeat a record.
+ */
 export async function searchAll(
   client: UpstreamClient,
   model: string,
@@ -177,8 +188,14 @@ export async function searchAll(
   fields: readonly string[],
   order?: string,
 ): Promise<{ rows: OdooRecord[]; truncated: boolean }> {
-  const { rows, more } = await searchPage(client, model, domain, fields, { limit: SUMMARY_READ_LIMIT, order });
-  return { rows, truncated: more };
+  const stable = order ? (/\bid\b/.test(order) ? order : `${order}, id asc`) : 'id asc';
+  const rows: OdooRecord[] = [];
+  for (let offset = 0; offset < SUMMARY_READ_LIMIT; offset += SUMMARY_PAGE) {
+    const page = await searchPage(client, model, domain, fields, { limit: SUMMARY_PAGE, offset, order: stable });
+    rows.push(...page.rows);
+    if (!page.more) return { rows, truncated: false };
+  }
+  return { rows, truncated: true };
 }
 
 /** Records by id with the fields asked for. A record the user cannot see or that does not exist is left out by Odoo. */
@@ -248,7 +265,7 @@ export async function personUid(client: UpstreamClient): Promise<number> {
 /** The key's user's own employee in Odoo (hr.employee with user_id), or an error. */
 export async function ownEmployeeId(client: UpstreamClient, uid: number): Promise<number> {
   const rows = records(
-    await client.call('hr.employee', 'search_read', { domain: [['user_id', '=', uid]], fields: ['id'], limit: 2 }),
+    await client.call('hr.employee.public', 'search_read', { domain: [['user_id', '=', uid]], fields: ['id'], limit: 2 }),
   );
   if (rows.length !== 1 || typeof rows[0]?.id !== 'number') {
     throw new Error('The Odoo user behind the key has no single employee in this company.');

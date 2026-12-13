@@ -101,10 +101,11 @@ describe('what is never changed', () => {
     const { result, requests } = await call(
       'update_records',
       { model: 'res.partner', ids: [1], values: { phone: '+45 12 34 56 78' } },
-      { [at('res.partner', 'write')]: { body: true } },
+      { [at('res.partner', 'fields_get')]: { body: { phone: { type: 'char' } } }, [at('res.partner', 'write')]: { body: true } },
     );
     expect(result.isError).toBeUndefined();
-    expect(requests).toEqual([{ path: 'res.partner/write', body: { ids: [1], vals: { phone: '+45 12 34 56 78' } } }]);
+    expect(requests.map(r => r.path)).toEqual(['res.partner/fields_get', 'res.partner/write']);
+    expect(requests[1]).toEqual({ path: 'res.partner/write', body: { ids: [1], vals: { phone: '+45 12 34 56 78' } } });
   });
 });
 
@@ -112,10 +113,19 @@ describe('deleting', () => {
   it('deletes a quotation that is still a draft, and nothing else', async () => {
     const draft = await call('delete_records', { model: 'sale.order', ids: [1] }, {
       [at('sale.order', 'read')]: { body: [{ id: 1, state: 'draft' }] },
+      [at('mail.message', 'search_count')]: { body: 0 },
       [at('sale.order', 'unlink')]: { body: true },
     });
     expect(draft.result.isError).toBeUndefined();
-    expect(draft.requests.map(r => r.path)).toEqual(['sale.order/read', 'sale.order/unlink']);
+    expect(draft.requests.map(r => r.path)).toEqual(['sale.order/read', 'mail.message/search_count', 'sale.order/unlink']);
+
+    // A draft set back from sent or confirmed has history in the chatter, and is kept.
+    const reset = await call('delete_records', { model: 'sale.order', ids: [1] }, {
+      [at('sale.order', 'read')]: { body: [{ id: 1, state: 'draft' }] },
+      [at('mail.message', 'search_count')]: { body: 2 },
+    });
+    expect(reset.result.isError).toBe(true);
+    expect(reset.requests.map(r => r.path)).toEqual(['sale.order/read', 'mail.message/search_count']);
 
     const confirmed = await call('delete_records', { model: 'sale.order', ids: [1, 2] }, {
       [at('sale.order', 'read')]: { body: [{ id: 1, state: 'draft' }, { id: 2, state: 'sale' }] },

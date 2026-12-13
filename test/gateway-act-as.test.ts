@@ -28,6 +28,7 @@ function gateway() {
     if (method === 'res.users/context_get') return json({ uid: 7, lang: 'en_US' });
     if (method === 'res.users/read') return json([{ id: 7, login: EMAIL, email: false }]);
     if (method.endsWith('/create')) return json([1]);
+    if (method.endsWith('/fields_get')) return json({ name: { type: 'char' } });
     return json([{ id: 1, display_name: 'n' }]);
   };
   const gw = createOdooGateway({
@@ -58,13 +59,13 @@ describe('a gateway call with actAs', () => {
   it("checks the person against the key's own user, and gives the call the person through the call scope", async () => {
     const { gw, seen, methods } = gateway();
     expect((await gw.callTool('create_record', { model: 'res.partner', values: { name: 'n' } }, { caller: 'p1', actAs: { email: EMAIL } })).isError).toBeUndefined();
-    expect(methods).toEqual(['res.users/context_get', 'res.users/read', 'res.partner/create', 'res.partner/read']);
+    expect(methods).toEqual(['res.users/context_get', 'res.users/read', 'res.partner/fields_get', 'res.partner/create', 'res.partner/read']);
     expect(new Set(seen)).toEqual(new Set([EMAIL.toLowerCase()]));
     seen.length = 0;
     methods.length = 0;
     expect((await gw.callTool('create_record', { model: 'res.partner', values: { name: 'n' } }, { caller: 'p1' })).isError).toBeUndefined();
-    expect(methods).toEqual(['res.partner/create', 'res.partner/read']);
-    expect(seen).toEqual([undefined, undefined]);
+    expect(methods).toEqual(['res.partner/fields_get', 'res.partner/create', 'res.partner/read']);
+    expect(seen).toEqual([undefined, undefined, undefined]);
   });
 
   it('refuses a person who is not the key\'s user with actAsRefused and a fixed text, before anything is changed', async () => {

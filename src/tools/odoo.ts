@@ -23,7 +23,7 @@ import {
   validatePolicyConfig,
 } from '../odoo/policy.js';
 import { dateInput, idInput, idsInput, limitInput, offsetInput, personUid, shortText } from '../odoo/records.js';
-import { domainInput, fieldName, fieldPath, modelName, valuesInput } from '../odoo/guard.js';
+import { domainInput, fieldName, modelName, valuesInput } from '../odoo/guard.js';
 import {
   checkConnection,
   connectionShape,
@@ -67,6 +67,9 @@ import {
 import {
   addInvoiceLines,
   agedBalance,
+  creditInvoice,
+  invoiceSummary,
+  invoiceSummaryShape,
   agedShape,
   createInvoice,
   deleteDraftInvoice,
@@ -171,6 +174,8 @@ import {
   listExpenseCategories,
   listExpenses,
   listLeaveTypes,
+  myTimeOffBalance,
+  timeOffBalanceShape,
   listMyTimeOff,
   listTimeOff,
   refuseTimeOff,
@@ -423,7 +428,8 @@ export const ODOO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'odoo_sales_summary',
     title: 'Sales summary (Odoo)',
-    description: 'Confirmed sales (untaxed) in a period by month, customer or salesperson.',
+    description:
+      'Order intake: confirmed sales orders (untaxed, in the order currency) in a period by month, customer or salesperson. For invoiced revenue use invoice_summary.',
     inputShape: { from: dateInput, to: dateInput, groupBy: z.enum(['month', 'customer', 'salesperson']).optional() },
     outputShape: salesSummaryShape,
     annotations: READ,
@@ -432,6 +438,25 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     upstream: [op('sale.order', 'search_read')],
     functions: [],
     handler: (client, input) => salesSummary(client, input),
+  }),
+  defineTool({
+    name: 'odoo_invoice_summary',
+    title: 'Revenue and spend (Odoo)',
+    description:
+      "Invoiced revenue (side: sales) or spend (side: purchases) in a period, from Odoo's invoice analysis: posted invoices, untaxed, in the company's currency, credit notes subtracted, by month, partner, salesperson, product or category. Mind the company's fiscal year (check_connection).",
+    inputShape: {
+      side: z.enum(['sales', 'purchases']),
+      from: dateInput,
+      to: dateInput,
+      groupBy: z.enum(['month', 'partner', 'salesperson', 'product', 'category']).optional(),
+    },
+    outputShape: invoiceSummaryShape,
+    annotations: READ,
+    returnsUpstreamContent: true,
+    summary: 'Summed up invoices.',
+    upstream: [op('account.invoice.report', 'search_read')],
+    functions: [],
+    handler: (client, input) => invoiceSummary(client, input),
   }),
   defineTool({
     name: 'odoo_create_quotation',
@@ -540,7 +565,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: WRITE,
     returnsUpstreamContent: false,
     summary: 'Deleted the quotation.',
-    upstream: [op('sale.order', 'read'), op('sale.order', 'unlink')],
+    upstream: [op('sale.order', 'read'), op('mail.message', 'search_count'), op('sale.order', 'unlink')],
     // Deleting a draft is none of the business functions.
     functions: [],
     handler: (client, input) => deleteDraftQuotation(client, input),
@@ -551,15 +576,17 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     name: 'odoo_list_invoices',
     title: 'List invoices and bills (Odoo)',
     description:
-      'Customer invoices and credit notes (default), or vendor bills, by state, payment, partner, period or number; overdue ones with overdue: true.',
+      'Customer invoices and credit notes (default), or vendor bills, by state (default posted), payment, partner, invoice date, due date or number; overdue ones with overdue: true.',
     inputShape: {
       types: z.array(moveTypeInput).max(4).optional().describe('Default out_invoice and out_refund. in_invoice and in_refund are vendor bills and refunds.'),
-      state: z.array(z.enum(['draft', 'posted', 'cancel'])).max(3).optional(),
+      state: z.array(z.enum(['draft', 'posted', 'cancel'])).max(3).optional().describe('Default posted.'),
       paymentState: z.array(z.enum(['not_paid', 'in_payment', 'paid', 'partial', 'reversed'])).max(5).optional(),
       partnerId: idInput('customer or supplier').optional(),
       overdue: z.boolean().optional(),
       from: dateInput.optional().describe('Invoice date from.'),
       to: dateInput.optional(),
+      dueFrom: dateInput.optional().describe('Due date from, such as what falls due in the coming week.'),
+      dueTo: dateInput.optional(),
       query: shortText(200).optional().describe('Number, reference or payment reference.'),
       ...listInput,
     },
@@ -707,6 +734,20 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     upstream: [op('account.move', 'read'), op('account.move', 'action_post')],
     functions: ['ledger.post', 'invoice.issue', 'credit_note.issue'],
     handler: (client, input) => postInvoices(client, input),
+  }),
+  defineTool({
+    name: 'odoo_credit_invoice',
+    title: 'Credit an invoice (Odoo)',
+    description:
+      'Make a draft credit note for a whole posted invoice or bill with a reason, as the Credit Note button in Odoo. Change it and post it afterwards; nothing is sent and no money moves.',
+    inputShape: { invoiceId: idInput('posted invoice or bill'), reason: shortText(500), date: dateInput.optional().describe('Credit note date; default today.') },
+    outputShape: { creditNotes: z.array(invoiceShape) },
+    annotations: CREATE,
+    returnsUpstreamContent: true,
+    summary: 'Made a credit note.',
+    upstream: [op('account.move', 'read'), op('account.move.reversal', 'create'), op('account.move.reversal', 'refund_moves')],
+    functions: [],
+    handler: (client, input) => creditInvoice(client, input),
   }),
   defineTool({
     name: 'odoo_register_payment',
@@ -857,7 +898,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: WRITE,
     returnsUpstreamContent: false,
     summary: 'Deleted the request for quotation.',
-    upstream: [op('purchase.order', 'read'), op('purchase.order', 'unlink')],
+    upstream: [op('purchase.order', 'read'), op('mail.message', 'search_count'), op('purchase.order', 'unlink')],
     // Deleting a draft is none of the business functions.
     functions: [],
     handler: (client, input) => deleteDraftPurchaseOrder(client, input),
@@ -1376,6 +1417,20 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     handler: client => listLeaveTypes(client),
   }),
   defineTool({
+    name: 'odoo_my_time_off_balance',
+    title: 'My time off balance (Odoo)',
+    description: 'How much of each kind of time off you have left: allocated, taken and remaining, as Odoo counts it for you.',
+    inputShape: {},
+    outputShape: timeOffBalanceShape,
+    annotations: READ,
+    returnsUpstreamContent: true,
+    person: true,
+    summary: 'Read the time off balance.',
+    upstream: [USER, op('hr.employee.public', 'search_read'), op('hr.leave.type', 'search_read')],
+    functions: [],
+    handler: (client, _input, ctx) => myTimeOffBalance(client, { uid: ctx.uid! }),
+  }),
+  defineTool({
     name: 'odoo_request_time_off',
     title: 'Ask for time off (Odoo)',
     description: 'Ask for time off for yourself. It goes to your approver in Odoo.',
@@ -1604,7 +1659,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     inputShape: {
       model: modelName,
       domain: domainInput.optional(),
-      fields: z.array(fieldPath).max(50).optional(),
+      fields: z.array(fieldName).max(50).optional(),
       order: z.string().regex(/^[a-z_][a-z0-9_]*( (asc|desc))?(, ?[a-z_][a-z0-9_]*( (asc|desc))?)*$/i).max(200).optional(),
       includeArchived: z.boolean().optional(),
       ...listInput,
@@ -1613,7 +1668,8 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     returnsUpstreamContent: true,
     broad: true,
     summary: 'Searched records.',
-    upstream: [op('{model}', 'search_read')],
+    // fields_get on the model and on each linked model a dotted filter passes through.
+    upstream: [op('{model}', 'fields_get'), op('{model}', 'search_read')],
     functions: [],
     handler: (client, input) => searchRecords(client, input as never),
   }),
@@ -1627,7 +1683,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     returnsUpstreamContent: true,
     broad: true,
     summary: 'Counted records.',
-    upstream: [op('{model}', 'search_count')],
+    upstream: [op('{model}', 'fields_get'), op('{model}', 'search_count')],
     functions: [],
     handler: (client, input) => countRecords(client, input as never),
   }),
@@ -1654,7 +1710,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: CREATE,
     returnsUpstreamContent: true,
     summary: 'Created the record.',
-    upstream: [op('{model}', 'create'), op('{model}', 'read')],
+    upstream: [op('{model}', 'fields_get'), op('{model}', 'create'), op('{model}', 'read')],
     // Can create a supplier contact; it never posts, pays or changes bank details (guard.ts).
     functions: ['supplier.create'],
     handler: (client, input) => createRecord(client, input),
@@ -1668,7 +1724,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: WRITE,
     returnsUpstreamContent: false,
     summary: 'Updated the records.',
-    upstream: [op('{model}', 'write')],
+    upstream: [op('{model}', 'fields_get'), op('{model}', 'write')],
     // Never posts, pays, or changes bank details or rights (guard.ts).
     functions: [],
     handler: (client, input) => updateRecords(client, input),
@@ -1696,7 +1752,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: WRITE,
     returnsUpstreamContent: false,
     summary: 'Deleted the records.',
-    upstream: [op('{model}', 'read'), op('{model}', 'unlink')],
+    upstream: [op('{model}', 'read'), op('mail.message', 'search_count'), op('{model}', 'unlink')],
     // Deleting a draft is none of the business functions.
     functions: [],
     handler: (client, input) => deleteRecords(client, input),

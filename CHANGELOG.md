@@ -10,11 +10,12 @@ The first version of the Odoo server, built on the shared server template
   JSON-RPC (`/jsonrpc`, database and login) for Odoo 17 and 18, chosen with
   `ODOO_PROTOCOL` (`auto` by default). One call at a time by default, as
   Odoo Online asks.
-- 89 tools: contacts, sales (quotations to invoices), invoicing and
-  accounting (drafts, posting, payments against posted invoices, aged
-  receivables and payables), purchase, inventory (stock and transfers), CRM,
+- 92 tools: contacts, sales (quotations to invoices, order intake), invoicing
+  and accounting (drafts, posting, credit notes, payments against posted
+  invoices, revenue and spend from the invoice analysis, aged receivables and
+  payables), purchase, inventory (stock and transfers), CRM,
   projects and timesheets (one line or up to 100 in a batch), employees,
-  time off and expenses, activities and internal notes, and generic access to
+  time off (with one's own balance) and expenses, activities and internal notes, and generic access to
   any model (list, describe, search, count, read, create, update, archive,
   delete).
 - Fixed limits in `src/odoo/guard.ts`: keys, passwords, tokens and system
@@ -23,6 +24,12 @@ The first version of the Odoo server, built on the shared server template
   outgoing mail are never changed; a workflow state is never written as a
   field; only drafts without effect outside Odoo are deleted, checked right
   before; no tool takes a bank account or chooses who receives money.
+- Summaries read page by page (up to 50,000 records) and say when they are
+  not complete. The connection check gives each company's currency and the
+  end of its fiscal year.
+- The generic create and update take plain values only, checked against
+  Odoo's own description of each field; a dotted filter is followed through
+  the linked models.
 - Errors are our own texts: Odoo's exception class is matched against a
   fixed list; its message is never passed on.
 - The gateway connects only to the public addresses the Odoo name resolves

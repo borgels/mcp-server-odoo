@@ -139,44 +139,53 @@ export const pipelineShape = {
     z
       .object({
         stage: refShape,
+        currency: z.string().nullable(),
         opportunities: z.number().int(),
         expectedRevenue: z.string().regex(DECIMAL),
         weightedRevenue: z.string().regex(DECIMAL).describe('Expected revenue times probability.'),
       })
       .strict(),
   ),
-  currency: z.string().nullable(),
+  currency: z.string().nullable().describe('The one currency of every stage; null when the companies have more than one.'),
   truncated: z.boolean(),
 };
 
 /** Open opportunities by stage: how many, the expected revenue and the weighted revenue. */
 export async function pipelineSummary(client: UpstreamClient, input: { salespersonId?: number; teamId?: number }) {
-  const domain: Domain = [['type', '=', 'opportunity']];
+  // Open only: a won opportunity stays active in Odoo, in a stage marked as won; a lost one is archived.
+  const domain: Domain = [
+    ['type', '=', 'opportunity'],
+    ['stage_id.is_won', '=', false],
+  ];
   if (input.salespersonId) domain.push(['user_id', '=', input.salespersonId]);
   if (input.teamId) domain.push(['team_id', '=', input.teamId]);
-  const { rows, truncated } = await searchAll(client, 'crm.lead', domain, ['stage_id', 'expected_revenue', 'probability', 'company_currency']);
-  const stages = new Map<string, { stage: ReturnType<typeof ref>; count: number; expected: Sum; weighted: Sum }>();
-  let currency: string | null = null;
+  // Ordered by stage, which Odoo sorts in the pipeline's own order.
+  const { rows, truncated } = await searchAll(client, 'crm.lead', domain, ['stage_id', 'expected_revenue', 'probability', 'company_currency'], 'stage_id asc');
+  const stages = new Map<string, { stage: ReturnType<typeof ref>; currency: string | null; count: number; expected: Sum; weighted: Sum }>();
+  const currencies = new Set<string | null>();
   for (const r of rows) {
     const stage = ref(r.stage_id);
-    const key = stage?.id ?? 'none';
-    const group = stages.get(key) ?? { stage, count: 0, expected: new Sum(), weighted: new Sum() };
+    const rowCurrency = currencyCode(r.company_currency);
+    currencies.add(rowCurrency);
+    // A stage is summed per company currency, so two companies' currencies are never added together.
+    const key = `${stage?.id ?? 'none'}|${rowCurrency}`;
+    const group = stages.get(key) ?? { stage, currency: rowCurrency, count: 0, expected: new Sum(), weighted: new Sum() };
     group.count += 1;
     group.expected.add(r.expected_revenue);
     if (typeof r.expected_revenue === 'number' && typeof r.probability === 'number') {
       group.weighted.add(Math.round(r.expected_revenue * r.probability) / 100);
     }
     stages.set(key, group);
-    currency ??= currencyCode(r.company_currency);
   }
   return {
     stages: [...stages.values()].map(g => ({
       stage: g.stage,
+      currency: g.currency,
       opportunities: g.count,
       expectedRevenue: g.expected.toString(),
       weightedRevenue: g.weighted.toString(),
     })),
-    currency,
+    currency: currencies.size === 1 ? [...currencies][0]! : null,
     truncated,
   };
 }

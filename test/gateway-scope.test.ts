@@ -32,6 +32,7 @@ function routes() {
   return stubFetch({
     [`POST ${BASE}/json/2/res.partner/read`]: { body: { id: 'i1' } },
     [`POST ${BASE}/json/2/res.partner/create`]: { body: [1] },
+    [`POST ${BASE}/json/2/res.partner/fields_get`]: { body: { name: { type: 'char' }, comment: { type: 'text' } } },
   });
 }
 
@@ -53,6 +54,7 @@ function heldFetch() {
     keys.push(String((init?.headers as Record<string, string> | undefined)?.[API_KEY_HEADER] ?? ''));
     signalStarted();
     await gate;
+    if (String(_input).endsWith('/fields_get')) return json({ name: { type: 'char' }, comment: { type: 'text' } });
     return json({ id: 'i1' });
   }) as unknown as typeof fetch;
   return { fetchImpl, release, started, keys };
@@ -156,7 +158,8 @@ describe('call scopes', () => {
     const fetchB = routes();
     const b = createOdooGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: fetchB as unknown as typeof fetch, policy: {} });
     let fromInside: { isError?: boolean } | undefined;
-    const fetchA = (async () => {
+    const fetchA = (async (input: string | URL | Request) => {
+      if (String(input).endsWith('/fields_get')) return json({ name: { type: 'char' } });
       fromInside = await b.callTool('create_record', { model: 'res.partner', values: { name: 'n' } });
       return json([1]);
     }) as unknown as typeof fetch;

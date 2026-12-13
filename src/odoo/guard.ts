@@ -25,6 +25,49 @@ const NEVER_READ_MODELS: ReadonlySet<string> = new Set([
   'payment.token',
 ]);
 
+/**
+ * Model prefixes no tool reads: the technical models (ir.*, but for the list of models and their fields), sign-in and
+ * two-factor setup (auth_totp.wizard holds a new secret), payment providers, mail servers and the like, and the
+ * connections to Google and Microsoft.
+ */
+const NEVER_READ_PREFIXES: readonly string[] = [
+  'ir.',
+  'auth',
+  'base.',
+  'bus.',
+  'iap.',
+  'fetchmail',
+  'payment.provider',
+  'payment.token',
+  'res.users.apikeys',
+  'res.users.identitycheck',
+  'res.users.settings',
+  'google',
+  'microsoft',
+  'mail.mail',
+];
+const READABLE_IR_MODELS: ReadonlySet<string> = new Set(['ir.model', 'ir.model.fields']);
+
+/** The fields of a user that may be read; everything else on res.users is the user's own settings and tokens. */
+const READABLE_USER_FIELDS: ReadonlySet<string> = new Set([
+  'id',
+  'name',
+  'display_name',
+  'login',
+  'email',
+  'active',
+  'share',
+  'company_id',
+  'company_ids',
+  'partner_id',
+  'employee_ids',
+  'tz',
+  'lang',
+]);
+
+/** A field whose name says it holds a secret, a token or a key, whatever module added it. */
+const SECRET_FIELD = /(passw|secret|token|api_?key|apikey|private_key|_key$|^key$|totp|(^|_)otp(_|$)|credential|signup|oauth|hash)/;
+
 /** Fields no tool reads: secrets, and file contents (large; a file is read in Odoo). */
 const NEVER_READ_FIELDS: ReadonlySet<string> = new Set([
   'password',
@@ -155,13 +198,40 @@ const NEVER_WRITE_FIELD_PARTS: readonly string[] = ['bank', 'password', 'iban', 
 const NEVER_WRITE_FIELD_PREFIXES: readonly string[] = ['message_', 'activity_', 'website_message', 'property_account', '__'];
 
 export function readRefusal(model: string): string | undefined {
-  if (NEVER_READ_MODELS.has(model)) return `The ${model} model holds secrets and is never read through this server.`;
+  if (READABLE_IR_MODELS.has(model)) return undefined;
+  if (NEVER_READ_MODELS.has(model) || NEVER_READ_PREFIXES.some(prefix => model.startsWith(prefix))) {
+    return 'That model holds secrets or settings and is never read through this server.';
+  }
   return undefined;
 }
 
-export function readFieldRefusal(fields: readonly string[]): string | undefined {
-  const bad = fields.filter(field => NEVER_READ_FIELDS.has(field.split('.')[0]!));
-  return bad.length ? `These fields are never read through this server: ${bad.join(', ')}.` : undefined;
+/** Whether a field (one segment of a path) is never read or searched. */
+export function isReadFieldRefused(field: string, model?: string): boolean {
+  const name = field.toLowerCase();
+  if (NEVER_READ_FIELDS.has(name) || SECRET_FIELD.test(name)) return true;
+  return model === 'res.users' && !READABLE_USER_FIELDS.has(name);
+}
+
+/** Why one of the fields (or a segment of a dotted path) is never read on the model, or undefined. */
+export function readFieldRefusal(fields: readonly string[], model?: string): string | undefined {
+  const bad = fields.filter(field => {
+    const parts = field.split('.');
+    return parts.some((part, i) => isReadFieldRefused(part, i === 0 ? model : undefined));
+  });
+  return bad.length ? 'Some of these fields are never read or searched through this server: passwords, keys, tokens and settings.' : undefined;
+}
+
+/** An order for a search: field names with asc or desc, separated by commas. Never a dotted path. */
+export const orderInput = z
+  .string()
+  .max(200)
+  .regex(/^\s*[a-z_][a-z0-9_]*(\s+(asc|desc))?(\s*,\s*[a-z_][a-z0-9_]*(\s+(asc|desc))?){0,4}\s*$/i)
+  .describe('Sort order, such as "date_order desc, id desc".');
+
+/** The field names of an order. */
+export function orderFields(order: string | undefined): string[] {
+  if (!order) return [];
+  return order.split(',').map(part => part.trim().split(/\s+/)[0]!.toLowerCase());
 }
 
 /** Why a generic tool may not change the model, or undefined when it may. */
@@ -181,24 +251,44 @@ export function isWriteFieldRefused(field: string): boolean {
   );
 }
 
-/** Why the values may not be written, or undefined. Nested values (lines as commands) are checked too. */
-export function valuesRefusal(values: Record<string, unknown>, depth = 0): string | undefined {
-  if (depth > 4) return 'The values are nested too deeply.';
+/**
+ * Why the values may not be written, or undefined. The generic tools take plain values only (valuesInput: no nested
+ * commands), so this checks the names; generic.ts checks each field against Odoo's own description before a write.
+ */
+export function valuesRefusal(values: Record<string, unknown>): string | undefined {
   const bad = Object.keys(values).filter(isWriteFieldRefused);
   if (bad.length) {
-    return `These fields are never set through this server: ${bad.join(', ')}. States change through the tools for each step; bank details, accounts, the company and rights are changed in Odoo itself.`;
+    return 'Some of these fields are never set through this server. States change through the tools for each step; bank details, accounts, the company and rights are changed in Odoo itself.';
   }
   for (const value of Object.values(values)) {
-    // x2many commands: [0, 0, {vals}] create, [1, id, {vals}] update.
-    if (Array.isArray(value)) {
-      for (const command of value) {
-        if (Array.isArray(command) && command.length === 3 && command[2] && typeof command[2] === 'object' && !Array.isArray(command[2])) {
-          const nested = valuesRefusal(command[2] as Record<string, unknown>, depth + 1);
-          if (nested) return nested;
-        }
-      }
+    if (Array.isArray(value) && value.some(item => typeof item !== 'number')) {
+      return 'A list of values is taken only as record ids (a set of links). Lines are changed through the tools for each document.';
     }
   }
+  return undefined;
+}
+
+/** Models a link may never be set to by a generic write: who receives money, and users' rights. */
+const NEVER_LINK_MODELS: ReadonlySet<string> = new Set(['res.partner.bank', 'res.bank', 'res.groups', 'account.payment.method.line']);
+
+/**
+ * Why a field, as Odoo describes it (fields_get: type, relation, readonly, related), may not be written by a generic
+ * tool: a field Odoo does not have (Odoo would also take group pseudo-fields on users), a read-only or related field (a
+ * related field writes through to another record), lines (one2many: changed through the tools for each document), and a
+ * link to a bank account or to users and groups.
+ */
+export function fieldWriteRefusal(name: string, description: Record<string, unknown> | undefined, value: unknown): string | undefined {
+  if (!description) return 'Odoo has no such field on this model. Look the fields up with describe_model.';
+  if (description.readonly === true || (typeof description.related === 'string' && description.related !== '') || (Array.isArray(description.related) && description.related.length > 0)) {
+    return 'That field is read-only or belongs to another record, so it is not set here.';
+  }
+  const type = description.type;
+  if (type === 'one2many') return 'Lines are changed through the tools for each document, not by setting them directly.';
+  const relation = typeof description.relation === 'string' ? description.relation : '';
+  if ((type === 'many2one' || type === 'many2many') && NEVER_LINK_MODELS.has(relation)) {
+    return 'That link is never set through this server: bank accounts, users and rights are changed in Odoo itself.';
+  }
+  if (Array.isArray(value) && type !== 'many2many') return `The field ${name} does not take a list.`;
   return undefined;
 }
 
@@ -252,38 +342,25 @@ export const domainInput = (z
     'An Odoo domain: terms [field, operator, value] joined by AND, with "|" or "!" in front for OR and NOT (Polish notation), e.g. [["state","=","sale"],["date_order",">=","2026-01-01"]]. Operators: = != > >= < <= like ilike not ilike in not in child_of parent_of.',
   );
 
-/** Whether a domain names a field no tool reads (a filter on a password could reveal it bit by bit). */
-export function domainRefusal(domain: Domain): string | undefined {
-  for (const term of domain) {
-    if (Array.isArray(term)) {
-      const head = term[0].split('.')[0]!;
-      if (NEVER_READ_FIELDS.has(head) || NEVER_READ_FIELDS.has(term[0].split('.').pop()!)) {
-        return `The field ${term[0]} is never searched through this server.`;
-      }
-    }
-  }
-  return undefined;
+/** The field paths of a domain's terms. */
+export function domainPaths(domain: Domain): string[] {
+  return domain.flatMap(term => (Array.isArray(term) ? [term[0]] : []));
+}
+
+/**
+ * Whether a domain names a field no tool reads (a filter on a password could reveal it bit by bit). generic.ts also
+ * follows each dotted path through Odoo's description and refuses one that passes through a model no tool reads.
+ */
+export function domainRefusal(domain: Domain, model?: string): string | undefined {
+  return readFieldRefusal(domainPaths(domain), model);
 }
 
 /** A plain value for a field (no nested commands): what the generic create and update take. */
-const plainValue = z.union([
-  scalar,
-  z.array(z.union([z.number().int(), z.string().max(1000)])).max(1000),
-  // Lines as Odoo's x2many commands [command, id, values]: a list checked in code rather than a tuple (see domainTerm).
-  z
-    .array(
-      z
-        .array(z.union([z.number().int().min(0), z.record(z.string(), z.unknown()), z.array(z.number().int()), z.literal(false)]))
-        .min(1)
-        .max(3)
-        .refine(command => typeof command[0] === 'number' && command[0] <= 6, 'A line command starts with 0 to 6, such as [0, 0, {...}].'),
-    )
-    .max(500),
-]);
+const plainValue = z.union([scalar, z.array(z.number().int().positive()).max(1000)]);
 
 export const valuesInput = z
   .record(fieldName, plainValue)
   .refine(values => Object.keys(values).length > 0 && Object.keys(values).length <= 100, 'Give 1 to 100 fields.')
   .describe(
-    'Field values by technical name, as Odoo takes them: text, numbers, true/false, a date as "YYYY-MM-DD", a link to another record by its id, and lines as Odoo commands ([[0,0,{...}]] to add a line). Look the fields up with describe_model first.',
+    'Field values by technical name: text, numbers, true/false, a date as "YYYY-MM-DD", a link to another record by its id, and a list of ids for a many2many field (it replaces the links). Lines are not set here. Look the fields up with describe_model first.',
   );

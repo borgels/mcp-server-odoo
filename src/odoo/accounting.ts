@@ -157,13 +157,16 @@ export async function listInvoices(
     overdue?: boolean;
     from?: string;
     to?: string;
+    dueFrom?: string;
+    dueTo?: string;
     query?: string;
     limit?: number;
     offset?: number;
   },
 ) {
   const domain: Domain = [['move_type', 'in', input.types?.length ? input.types : ['out_invoice', 'out_refund']]];
-  if (input.state?.length) domain.push(['state', 'in', input.state]);
+  // Drafts and cancelled invoices are not what was invoiced: without a state, only posted ones are listed.
+  domain.push(['state', 'in', input.state?.length ? input.state : ['posted']]);
   if (input.paymentState?.length) domain.push(['payment_state', 'in', input.paymentState]);
   if (input.partnerId) domain.push(['partner_id', 'child_of', input.partnerId]);
   if (input.overdue) {
@@ -171,6 +174,8 @@ export async function listInvoices(
   }
   if (input.from) domain.push(['invoice_date', '>=', input.from]);
   if (input.to) domain.push(['invoice_date', '<=', input.to]);
+  if (input.dueFrom) domain.push(['invoice_date_due', '>=', input.dueFrom]);
+  if (input.dueTo) domain.push(['invoice_date_due', '<=', input.dueTo]);
   if (input.query) domain.push('|', '|', ['name', 'ilike', input.query], ['ref', 'ilike', input.query], ['payment_reference', 'ilike', input.query]);
   const { rows, more } = await searchPage(client, 'account.move', domain, MOVE_FIELDS, {
     ...input,
@@ -304,6 +309,31 @@ export async function postInvoices(client: UpstreamClient, input: { invoiceIds: 
 }
 
 /**
+ * Credit a posted invoice or bill with Odoo's own Credit Note button (account.move.reversal): a draft credit note for
+ * the whole invoice, with the reason, which can be changed and posted afterwards. Nothing is sent, and no money moves.
+ */
+export async function creditInvoice(client: UpstreamClient, input: { invoiceId: number; reason: string; date?: string }) {
+  const move = await readMove(client, input.invoiceId);
+  if (move.state !== 'posted' || !(MOVE_TYPES as readonly unknown[]).includes(move.move_type)) {
+    throw new Error('Only a posted invoice or bill can be credited. A draft is changed or deleted instead.');
+  }
+  const context = { active_model: 'account.move', active_ids: [input.invoiceId], active_id: input.invoiceId };
+  const wizardId = await createOne(client, 'account.move.reversal', given({ reason: input.reason, date: input.date }), context);
+  const action = await client.call<Record<string, unknown> | null>('account.move.reversal', 'refund_moves', { ids: [wizardId], context });
+  // The action opens the new credit note: by res_id, or by a domain of ids when there are several.
+  let ids: number[] = [];
+  if (action && typeof action.res_id === 'number' && action.res_id > 0) ids = [action.res_id];
+  else if (action && Array.isArray(action.domain)) {
+    for (const term of action.domain) {
+      if (Array.isArray(term) && term[0] === 'id' && term[1] === 'in' && Array.isArray(term[2])) ids = term[2].filter((id): id is number => Number.isInteger(id));
+    }
+  }
+  if (!ids.length) throw new Error('Odoo did not say which credit note it made; look for it on the invoice in Odoo before trying again.');
+  const notes = await readIds(client, 'account.move', ids, MOVE_FIELDS);
+  return { creditNotes: notes.map(invoiceOf) };
+}
+
+/**
  * Register a payment in the books against posted invoices or bills (account.payment.register), as the button in Odoo
  * does. Nothing is paid: money does not leave any account. The journal is the company's bank or cash journal; the
  * receiver's bank account is never chosen here.
@@ -312,13 +342,15 @@ export async function registerPayment(
   client: UpstreamClient,
   input: { invoiceIds: number[]; paymentDate?: string; amount?: number; journalId?: number; memo?: string },
 ) {
+  // One amount for several invoices is ambiguous in Odoo's wizard (grouped or not): an amount goes with one invoice only.
+  if (input.amount !== undefined && input.invoiceIds.length > 1) throw new Error('Give an amount only with one invoice; without it every invoice is paid in full.');
   const moves = await readIds(client, 'account.move', input.invoiceIds, ['move_type', 'state', 'payment_state']);
   if (moves.length !== input.invoiceIds.length) throw new Error('Not every invoice was found, or the user cannot see it.');
   for (const m of moves) {
     if (!(MOVE_TYPES as readonly unknown[]).includes(m.move_type) || m.state !== 'posted') {
       throw new Error('A payment is registered only against posted invoices, credit notes or bills.');
     }
-    if (m.payment_state === 'paid' || m.payment_state === 'in_payment') throw new Error(`Invoice ${idOf(m)} is already paid.`);
+    if (m.payment_state === 'paid' || m.payment_state === 'in_payment') throw new Error('One of the invoices is already paid.');
   }
   const context = { active_model: 'account.move', active_ids: input.invoiceIds, active_id: input.invoiceIds[0] };
   const wizardId = await createOne(
@@ -472,3 +504,73 @@ export const taxListShape = {
       .strict(),
   ),
 };
+
+const SUMMARY_GROUPS = ['month', 'partner', 'salesperson', 'product', 'category'] as const;
+
+export const invoiceSummaryShape = {
+  side: z.enum(['sales', 'purchases']),
+  from: z.string().regex(ISO_DATE),
+  to: z.string().regex(ISO_DATE),
+  groupBy: z.enum(SUMMARY_GROUPS),
+  currency: z.string().nullable().describe("The company's currency; every amount is in it."),
+  total: z.string().regex(DECIMAL).describe('Untaxed, credit notes and refunds subtracted.'),
+  rows: z.array(
+    z
+      .object({
+        key: z.string().describe('The month (YYYY-MM), or the name of the partner, salesperson, product or category.'),
+        id: z.string().nullable().describe('The id of the partner, salesperson, product or category; null by month.'),
+        untaxed: z.string().regex(DECIMAL),
+      })
+      .strict(),
+  ),
+  truncated: z.boolean().describe('True when there were more lines than the summary reads; the sums are then too low.'),
+};
+
+/**
+ * Invoiced revenue (sales) or spend (purchases) in a period, from Odoo's own invoice analysis (account.invoice.report):
+ * posted invoices only, untaxed, in the company's currency, with credit notes and refunds subtracted, by month, partner
+ * (the company, not its contact people), salesperson, product or product category. Months by invoice date.
+ */
+export async function invoiceSummary(
+  client: UpstreamClient,
+  input: { side: 'sales' | 'purchases'; from: string; to: string; groupBy?: (typeof SUMMARY_GROUPS)[number] },
+) {
+  const groupBy = input.groupBy ?? 'month';
+  const types = input.side === 'sales' ? ['out_invoice', 'out_refund'] : ['in_invoice', 'in_refund'];
+  const { rows, truncated } = await searchAll(
+    client,
+    'account.invoice.report',
+    [
+      ['state', '=', 'posted'],
+      ['move_type', 'in', types],
+      ['invoice_date', '>=', input.from],
+      ['invoice_date', '<=', input.to],
+    ],
+    ['invoice_date', 'move_type', 'partner_id', 'invoice_user_id', 'product_id', 'product_categ_id', 'price_subtotal', 'company_currency_id'],
+    'invoice_date asc',
+  );
+  const field = { partner: 'partner_id', salesperson: 'invoice_user_id', product: 'product_id', category: 'product_categ_id' } as const;
+  const groups = new Map<string, { key: string; id: string | null; sum: Sum }>();
+  const total = new Sum();
+  let currency: string | null = null;
+  for (const r of rows) {
+    let key: string;
+    let id: string | null = null;
+    if (groupBy === 'month') key = (date(r.invoice_date) ?? '').slice(0, 7) || 'unknown';
+    else {
+      const who = ref(r[field[groupBy]]);
+      key = who?.name ?? 'none';
+      id = who?.id ?? null;
+    }
+    const mapKey = `${key}|${id}`;
+    const group = groups.get(mapKey) ?? { key, id, sum: new Sum() };
+    group.sum.add(r.price_subtotal);
+    groups.set(mapKey, group);
+    total.add(r.price_subtotal);
+    currency ??= currencyCode(r.company_currency_id);
+  }
+  const list = [...groups.values()].map(g => ({ key: g.key, id: g.id, untaxed: g.sum.toString() }));
+  if (groupBy === 'month') list.sort((a, b) => a.key.localeCompare(b.key));
+  else list.sort((a, b) => Number(b.untaxed) - Number(a.untaxed));
+  return { side: input.side, from: input.from, to: input.to, groupBy, currency, total: total.toString(), rows: list, truncated };
+}

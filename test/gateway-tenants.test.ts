@@ -118,7 +118,8 @@ describe('per-instance redaction', () => {
     }
     const fresh = new OdooClient({ apiKey: KEY_A, baseUrl: BASE, credentialEnv: {} });
     expect(fresh.redactor.redact('short-lived-key-7')).toBe('short-lived-key-7');
-  });
+    // 200 gateways take a few seconds on a busy runner.
+  }, 30_000);
 
   it('redacts audit records with the key of the instance that ran the call', async () => {
     process.env.ODOO_AUDIT_LOG = join(dir, 'audit.jsonl');
@@ -182,6 +183,9 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   list_sale_orders: {},
   get_sale_order: { orderId: 1 },
   sales_summary: { from: '2026-01-01', to: '2026-12-31' },
+  credit_invoice: { invoiceId: 1, reason: 'Fejl i pris' },
+  invoice_summary: { side: 'sales', from: '2026-01-01', to: '2026-12-31', groupBy: 'product' },
+  my_time_off_balance: {},
   create_quotation: { customerId: 1, lines: [line] },
   add_sale_order_lines: { orderId: 1, lines: [line] },
   update_quotation: { orderId: 1, note: 'n' },
@@ -294,6 +298,7 @@ const RECORD = {
 /** What differs from RECORD for a tool whose check wants another state or owner. */
 const RECORD_FOR: Record<string, Record<string, unknown>> = {
   register_payment: { state: 'posted' },
+  credit_invoice: { state: 'posted', move_type: 'out_invoice' },
   bill_purchase_order: { state: 'purchase' },
   withdraw_my_time_off: { user_id: [1, 'Me'] },
   approve_time_off: { state: 'confirm' },
@@ -309,10 +314,13 @@ const odooStandIn = vi.fn(async (url: string | URL | Request) => {
   if (path === '/web/webclient/version_info') return Response.json({ server_version: '19.0', server_version_info: [19, 0, 0, 'final', 0, ''] });
   if (method === 'context_get') return Response.json({ uid: 1, lang: 'en_US', tz: 'Europe/Copenhagen' });
   if (method === 'search_read' || method === 'read') return Response.json([record]);
-  if (method === 'search_count') return Response.json(1);
-  if (method === 'fields_get') return Response.json({ receipt_status: { type: 'selection' }, timesheet_invoice_id: { type: 'many2one' } });
+  // No history in the chatter, so a draft may be deleted.
+  if (method === 'search_count') return Response.json(path.includes('/mail.message/') ? 0 : 1);
+  if (method === 'fields_get') {
+    return Response.json({ name: { type: 'char' }, receipt_status: { type: 'selection' }, timesheet_invoice_id: { type: 'many2one' } });
+  }
   if (method === 'create') return Response.json([1]);
-  if (method === 'create_invoices' || method === 'action_create_invoice') return Response.json({ res_id: 1, res_model: 'account.move' });
+  if (method === 'create_invoices' || method === 'action_create_invoice' || method === 'refund_moves') return Response.json({ res_id: 1, res_model: 'account.move' });
   return Response.json(true);
 });
 

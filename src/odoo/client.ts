@@ -371,7 +371,12 @@ export class OdooClient implements UpstreamClient {
       throw new OdooApiError({ status: 401, url, kind: 'access_denied' });
     }
     const { ids, ...kwargs } = params;
-    const args = ids === undefined ? [] : [ids];
+    let args: unknown[] = ids === undefined ? [] : [ids];
+    // Odoo 17 and 18 read create's records from the first positional argument (api.call_kw), not from a keyword.
+    if (method === 'create' && 'vals_list' in kwargs) {
+      args = [kwargs.vals_list];
+      delete kwargs.vals_list;
+    }
     const body = rpcBody('object', 'execute_kw', [this.database, uid, this.requireKey(), model, method, args, kwargs], ++this.rpcId);
     return rpcResult(await this.send(READ_METHODS.has(method) ? 'read' : 'write', url, body, false), url) as T;
   }

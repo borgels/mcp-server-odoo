@@ -249,6 +249,19 @@ describe('JSON-RPC (Odoo 17 and 18)', () => {
     expect(headersOf(fetchImpl.mock.calls[1]![1] as RequestInit).Authorization).toBeUndefined();
   });
 
+  it('gives create its records as the first positional argument, as Odoo 17 and 18 read them', async () => {
+    const bodies: Array<{ params: { service: string; args: unknown[] } }> = [];
+    const fetchImpl = makeFetch((_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { params: { service: string; args: unknown[] } };
+      bodies.push(body);
+      if (body.params.service === 'common') return { result: 7 };
+      return { result: [12] };
+    });
+    const client = makeClient(fetchImpl, { protocol: 'jsonrpc', database: 'db1', login: 'u' });
+    await expect(client.call('res.partner', 'create', { vals_list: [{ name: 'n' }], context: { lang: 'en_US' } })).resolves.toEqual([12]);
+    expect(bodies[1]!.params.args).toEqual(['db1', 7, 'k', 'res.partner', 'create', [[{ name: 'n' }]], { context: { lang: 'en_US' } }]);
+  });
+
   it('maps a JSON-RPC error to the kind and its status, never the message', async () => {
     const fetchImpl = makeFetch((_url, init) => {
       const body = JSON.parse(String(init?.body)) as { params: { service: string } };

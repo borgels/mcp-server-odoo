@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import type { UpstreamClient } from './client.js';
+import { refuseWithHistory } from './generic.js';
 import {
   amount,
   currencyCode,
@@ -214,7 +215,7 @@ async function orderState(client: UpstreamClient, model: string, id: number): Pr
 
 export async function addSaleOrderLines(client: UpstreamClient, input: { orderId: number; lines: OrderLine[] }) {
   const state = await orderState(client, 'sale.order', input.orderId);
-  if (state === 'cancel' || state === 'done') throw new Error(`The order is ${state}; lines cannot be added.`);
+  if (state === 'cancel' || state === 'done') throw new Error('The order is cancelled or locked; lines cannot be added.');
   await client.call('sale.order', 'write', {
     ids: [input.orderId],
     vals: { order_line: input.lines.map(line => [0, 0, saleLineVals(line)]) },
@@ -239,7 +240,7 @@ export async function updateQuotation(
 
 export async function confirmSaleOrder(client: UpstreamClient, input: { orderId: number }) {
   const state = await orderState(client, 'sale.order', input.orderId);
-  if (state !== 'draft' && state !== 'sent') throw new Error(`Only a quotation can be confirmed; this one is ${state ?? 'unknown'}.`);
+  if (state !== 'draft' && state !== 'sent') throw new Error('Only a quotation (draft or sent) can be confirmed.');
   await client.call('sale.order', 'action_confirm', { ids: [input.orderId] });
   return getSaleOrder(client, { orderId: input.orderId });
 }
@@ -256,6 +257,10 @@ export async function cancelSaleOrder(client: UpstreamClient, input: { orderId: 
 
 export async function invoiceSaleOrders(client: UpstreamClient, input: { orderIds: number[] }) {
   // _create_invoices is private; the public way through the API is the advance payment wizard with "regular invoice".
+  // Only the invoices this call made are answered, not earlier ones on the same orders.
+  const before = new Set(
+    (await readIds(client, 'sale.order', input.orderIds, ['invoice_ids'])).flatMap(o => (Array.isArray(o.invoice_ids) ? (o.invoice_ids as number[]) : [])),
+  );
   const wizardId = await createOne(
     client,
     'sale.advance.payment.inv',
@@ -267,7 +272,7 @@ export async function invoiceSaleOrders(client: UpstreamClient, input: { orderId
     context: { active_model: 'sale.order', active_ids: input.orderIds, active_id: input.orderIds[0] },
   });
   const orders = await readIds(client, 'sale.order', input.orderIds, ['invoice_ids']);
-  const invoiceIds = [...new Set(orders.flatMap(o => (Array.isArray(o.invoice_ids) ? (o.invoice_ids as number[]) : [])))];
+  const invoiceIds = [...new Set(orders.flatMap(o => (Array.isArray(o.invoice_ids) ? (o.invoice_ids as number[]) : [])))].filter(id => !before.has(id));
   const invoices = await readIds(client, 'account.move', invoiceIds, ['name', 'state', 'amount_total', 'currency_id', 'partner_id']);
   return {
     invoices: invoices.map(r => ({
@@ -345,6 +350,7 @@ export async function salesSummary(
 export async function deleteDraftQuotation(client: UpstreamClient, input: { orderId: number }) {
   const state = await orderState(client, 'sale.order', input.orderId);
   if (state !== 'draft') throw new Error('Only a quotation that was never sent or confirmed can be deleted; cancel the order instead.');
+  await refuseWithHistory(client, 'sale.order', [input.orderId]);
   await client.call('sale.order', 'unlink', { ids: [input.orderId] });
   return { deleted: true, id: String(input.orderId) };
 }

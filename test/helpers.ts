@@ -24,7 +24,9 @@ export function stubFetch(routes: Record<string, Stub>) {
     if (stub.raw !== undefined) {
       return new Response(stub.raw, { status: stub.status ?? 200, headers: { 'content-type': 'text/plain' } });
     }
-    return new Response(JSON.stringify(stub.body), {
+    // A body may be a function, for an answer that changes from one request to the next.
+    const body = typeof stub.body === 'function' ? (stub.body as () => unknown)() : stub.body;
+    return new Response(JSON.stringify(body), {
       status: stub.status ?? 200,
       headers: { 'content-type': 'application/json' },
     });

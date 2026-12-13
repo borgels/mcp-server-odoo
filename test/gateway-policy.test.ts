@@ -28,6 +28,7 @@ function routes() {
   return stubFetch({
     [`POST ${BASE}/json/2/res.partner/read`]: { body: { id: 'i1' } },
     [`POST ${BASE}/json/2/res.partner/create`]: { body: [1] },
+    [`POST ${BASE}/json/2/res.partner/fields_get`]: { body: { name: { type: 'char' }, comment: { type: 'text' } } },
   });
 }
 

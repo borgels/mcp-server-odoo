@@ -1,8 +1,9 @@
 import { z } from 'zod/v4';
 import type { UpstreamClient } from './client.js';
-import { domainRefusal, readFieldRefusal, readRefusal, valuesRefusal, writeRefusal } from './guard.js';
+import { domainPaths, domainRefusal, fieldWriteRefusal, orderFields, readFieldRefusal, readRefusal, valuesRefusal, writeRefusal } from './guard.js';
 import {
   createdIds,
+  currencyCode,
   currentUid,
   date,
   DEFAULT_LIST_LIMIT,
@@ -22,8 +23,8 @@ import {
  * For what the domain tools do not cover (a module the company has added, a field of its own, a report model).
  */
 
-function refuseRead(model: string, fields: readonly string[] = [], domain: Domain = []): void {
-  const reason = readRefusal(model) ?? readFieldRefusal(fields) ?? domainRefusal(domain);
+function refuseRead(model: string, fields: readonly string[] = [], domain: Domain = [], order?: string): void {
+  const reason = readRefusal(model) ?? readFieldRefusal([...fields, ...orderFields(order)], model) ?? domainRefusal(domain, model);
   if (reason) throw new Error(reason);
 }
 
@@ -32,11 +33,71 @@ function refuseWrite(model: string, values?: Record<string, unknown>): void {
   if (reason) throw new Error(reason);
 }
 
+type FieldDescriptions = Record<string, Record<string, unknown>>;
+
+async function describeFields(client: UpstreamClient, model: string, attributes: string[]): Promise<FieldDescriptions> {
+  const answer = await client.call<FieldDescriptions | null>(model, 'fields_get', { attributes });
+  return answer && typeof answer === 'object' ? answer : {};
+}
+
+/**
+ * Follows each dotted path of a domain through Odoo's description of the fields and refuses one that passes through a
+ * model no tool reads (a filter on provider_id.secret_key reveals the key bit by bit) or through a field Odoo does not
+ * have. A path of one field needs no lookup: the model itself was checked.
+ */
+async function refuseDomainPaths(client: UpstreamClient, model: string, domain: Domain): Promise<void> {
+  const dotted = domainPaths(domain).filter(path => path.includes('.'));
+  if (!dotted.length) return;
+  const known = new Map<string, FieldDescriptions>();
+  const fieldsOf = async (m: string) => {
+    let found = known.get(m);
+    if (!found) {
+      found = await describeFields(client, m, ['type', 'relation']);
+      known.set(m, found);
+    }
+    return found;
+  };
+  for (const path of dotted) {
+    let current = model;
+    const parts = path.split('.');
+    for (let i = 0; i < parts.length - 1; i++) {
+      const relation = (await fieldsOf(current))[parts[i]!]?.relation;
+      if (typeof relation !== 'string' || !relation) throw new Error('A field in the filter is not a link Odoo knows. Look the fields up with describe_model.');
+      if (readRefusal(relation) || readFieldRefusal([parts[i + 1]!], relation)) {
+        throw new Error('The filter reaches a model or field that is never read or searched through this server.');
+      }
+      current = relation;
+    }
+  }
+}
+
+/**
+ * Checks every value against Odoo's own description of the field before a generic create or update: the field exists,
+ * it is not read-only or related (a related field writes through to another record), it is not lines, and it does not
+ * link to a bank account or to rights. Odoo would otherwise also take pseudo-fields such as a user's in_group_<id>.
+ */
+async function refuseFields(client: UpstreamClient, model: string, values: Record<string, unknown>): Promise<void> {
+  const described = await describeFields(client, model, ['type', 'relation', 'readonly', 'related']);
+  for (const [name, value] of Object.entries(values)) {
+    const reason = fieldWriteRefusal(name, Object.hasOwn(described, name) ? described[name] : undefined, value);
+    if (reason) throw new Error(reason);
+  }
+}
+
 export const connectionShape = {
   connected: z.literal(true),
   user: z.object({ id: z.string(), name: z.string().nullable() }).strict(),
   company: refShape,
-  companies: z.array(refShape),
+  companies: z.array(
+    z
+      .object({
+        id: z.string(),
+        name: z.string().nullable(),
+        currency: z.string().nullable(),
+        fiscalYearEnds: z.string().nullable().describe('The last day of the fiscal year as MM-DD (12-31 for the calendar year); null without accounting.'),
+      })
+      .strict(),
+  ),
   version: z.string().nullable().describe('The Odoo version, such as 19.0 or saas~19.4.'),
   language: z.string().nullable(),
   timezone: z.string().nullable(),
@@ -48,7 +109,23 @@ export async function checkConnection(client: UpstreamClient) {
   const uid = typeof context.uid === 'number' ? context.uid : await currentUid(client);
   const [user] = await readIds(client, 'res.users', [uid], ['name', 'company_id', 'company_ids']);
   const companyIds = Array.isArray(user?.company_ids) ? (user.company_ids as number[]) : [];
-  const companies = companyIds.length ? await readIds(client, 'res.company', companyIds.slice(0, 50), ['name']) : [];
+  const ids = companyIds.slice(0, 50);
+  const companies = ids.length ? await readIds(client, 'res.company', ids, ['name', 'currency_id']) : [];
+  // The fiscal year is the accounting app's; without it the fields do not exist.
+  const fiscal = new Map<number, string>();
+  if (ids.length) {
+    try {
+      for (const c of await readIds(client, 'res.company', ids, ['fiscalyear_last_day', 'fiscalyear_last_month'])) {
+        const day = Number(c.fiscalyear_last_day);
+        const month = Number(c.fiscalyear_last_month);
+        if (Number.isInteger(day) && Number.isInteger(month) && day >= 1 && month >= 1 && month <= 12) {
+          fiscal.set(c.id as number, `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+        }
+      }
+    } catch {
+      // No accounting app: no fiscal year.
+    }
+  }
   let version: string | null = null;
   try {
     const info = (await client.version()) as { server_serie?: unknown; server_version?: unknown } | null;
@@ -60,7 +137,12 @@ export async function checkConnection(client: UpstreamClient) {
     connected: true as const,
     user: { id: String(uid), name: text(user?.name) },
     company: ref(user?.company_id),
-    companies: companies.map(c => ({ id: idOf(c), name: text(c.name) })),
+    companies: companies.map(c => ({
+      id: idOf(c),
+      name: text(c.name),
+      currency: currencyCode(c.currency_id),
+      fiscalYearEnds: fiscal.get(c.id as number) ?? null,
+    })),
     version,
     language: text(context.lang),
     timezone: text(context.tz),
@@ -129,7 +211,8 @@ export async function searchRecords(
   input: { model: string; domain?: Domain; fields?: string[]; order?: string; limit?: number; offset?: number; includeArchived?: boolean },
 ) {
   const fields = input.fields?.length ? input.fields : ['display_name'];
-  refuseRead(input.model, fields, input.domain ?? []);
+  refuseRead(input.model, fields, input.domain ?? [], input.order);
+  await refuseDomainPaths(client, input.model, input.domain ?? []);
   const { rows, more } = await searchPage(client, input.model, input.domain ?? [], fields, {
     limit: input.limit ?? DEFAULT_LIST_LIMIT,
     offset: input.offset,
@@ -141,6 +224,7 @@ export async function searchRecords(
 
 export async function countRecords(client: UpstreamClient, input: { model: string; domain?: Domain; includeArchived?: boolean }) {
   refuseRead(input.model, [], input.domain ?? []);
+  await refuseDomainPaths(client, input.model, input.domain ?? []);
   const count = await client.call<unknown>(input.model, 'search_count', {
     domain: input.domain ?? [],
     ...(input.includeArchived ? { context: { active_test: false } } : {}),
@@ -163,6 +247,7 @@ export async function readRecords(client: UpstreamClient, input: { model: string
 
 export async function createRecord(client: UpstreamClient, input: { model: string; values: Record<string, unknown> }) {
   refuseWrite(input.model, input.values);
+  await refuseFields(client, input.model, input.values);
   const [id] = createdIds(await client.call(input.model, 'create', { vals_list: [input.values] }));
   if (id === undefined) throw new Error('Odoo did not give the id of the new record; it may have been created.');
   // The name is read back as a courtesy: the record exists whether or not it can be read.
@@ -175,6 +260,7 @@ export async function createRecord(client: UpstreamClient, input: { model: strin
 
 export async function updateRecords(client: UpstreamClient, input: { model: string; ids: number[]; values: Record<string, unknown> }) {
   refuseWrite(input.model, input.values);
+  await refuseFields(client, input.model, input.values);
   await client.call(input.model, 'write', { ids: input.ids, vals: input.values });
   return { updated: input.ids.map(String) };
 }
@@ -190,17 +276,18 @@ export async function archiveRecords(client: UpstreamClient, input: { model: str
  * The models a record may be deleted from through the generic tool, each with the fields to read and the check that
  * it never had any effect outside Odoo. Anything else is refused: archive it instead.
  */
-const DELETE_RULES: Readonly<Record<string, { fields: string[]; ok: (r: OdooRecord) => boolean; rule: string }>> = Object.freeze({
-  'sale.order': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a quotation never sent or confirmed' },
-  'purchase.order': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a request for quotation never sent' },
+const DELETE_RULES: Readonly<Record<string, { fields: string[]; ok: (r: OdooRecord) => boolean; rule: string; history?: boolean }>> = Object.freeze({
+  'sale.order': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a quotation never sent or confirmed', history: true },
+  'purchase.order': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a request for quotation never sent', history: true },
   'account.move': {
     fields: ['state', 'posted_before', 'is_move_sent'],
     ok: r => r.state === 'draft' && r.posted_before !== true && r.is_move_sent !== true,
     rule: 'a draft never posted or sent',
   },
-  'stock.picking': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a draft transfer' },
-  'hr.expense': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a draft expense' },
-  'mail.activity': { fields: ['id'], ok: () => true, rule: 'a planned activity' },
+  'stock.picking': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a draft transfer', history: true },
+  'hr.expense': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a draft expense', history: true },
+  // A done activity is kept archived (Odoo 18 and later) as history; only one still planned (active) is deleted.
+  'mail.activity': { fields: ['active'], ok: r => r.active !== false, rule: 'a planned activity, not one marked done' },
   'crm.lead': { fields: ['type', 'stage_id', 'message_ids'], ok: () => false, rule: 'never (archive or mark it lost instead)' },
 });
 
@@ -215,10 +302,31 @@ export async function deleteRecords(client: UpstreamClient, input: { model: stri
   if (missing.length) throw new Error(`Not found, or the user cannot see them: ${missing.join(', ')}. Nothing was deleted.`);
   const refused = rows.filter(r => !rule.ok(r));
   if (refused.length) {
-    throw new Error(`Only ${rule.rule} can be deleted; not ${refused.map(idOf).join(', ')}. Nothing was deleted.`);
+    throw new Error(`Only ${rule.rule} can be deleted; not ${refused.map(r => (Number.isInteger(r.id) ? String(r.id) : '?')).join(', ')}. Nothing was deleted.`);
   }
+  if (rule.history) await refuseWithHistory(client, input.model, input.ids);
   await client.call(input.model, 'unlink', { ids: input.ids });
   return { deleted: input.ids.map(String) };
+}
+
+/**
+ * A draft today may have been sent or confirmed before and set back to draft. Odoo keeps that in the chatter: a mail
+ * sent from the record, or a tracked change of a field such as the state. A record with either is not deleted.
+ */
+export async function refuseWithHistory(client: UpstreamClient, model: string, ids: readonly number[]): Promise<void> {
+  const count = await client.call<unknown>('mail.message', 'search_count', {
+    domain: [
+      ['model', '=', model],
+      ['res_id', 'in', [...ids]],
+      '|',
+      ['message_type', 'in', ['email', 'email_outgoing']],
+      ['tracking_value_ids', '!=', false],
+    ],
+  });
+  if (typeof count !== 'number') throw new Error('Odoo did not say whether the record has history, so nothing was deleted.');
+  if (count > 0) {
+    throw new Error('The record has history in Odoo (it was sent, or its state or other tracked fields changed), so it is not deleted. Cancel or archive it instead. Nothing was deleted.');
+  }
 }
 
 export const activityShape = z
@@ -269,6 +377,8 @@ export async function scheduleActivity(
   if (!model) throw new Error('That model is not installed in this Odoo.');
   const [id] = createdIds(
     await client.call('mail.activity', 'create', {
+      // Odoo's own switch for creating an activity without notifying the assignee by mail.
+      context: { mail_activity_quick_update: true },
       vals_list: [
         {
           res_model_id: model.id,
