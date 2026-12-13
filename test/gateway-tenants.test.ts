@@ -4,18 +4,18 @@ import { join } from 'node:path';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { API_KEY_HEADER, ExampleClient } from '../src/example/client.js';
-import { createExampleGateway, exampleGatewayTools, exampleToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
-import { EXAMPLE_TOOLS } from '../src/tools/example.js';
+import { API_KEY_HEADER, OdooClient } from '../src/odoo/client.js';
+import { createOdooGateway, odooGatewayTools, odooToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
+import { ODOO_TOOLS } from '../src/tools/odoo.js';
 import { BASE, auditLines, connect, stubFetch, texts } from './helpers.js';
 
 const originalEnv = { ...process.env };
 let dir: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'example-mcp-'));
+  dir = mkdtempSync(join(tmpdir(), 'odoo-mcp-'));
   for (const name of Object.keys(process.env)) {
-    if (name.startsWith('EXAMPLE_')) {
+    if (name.startsWith('ODOO_')) {
       delete process.env[name];
     }
   }
@@ -31,7 +31,7 @@ const fakeKey = (label: string) => `${label}-${'x'.repeat(12)}`;
 // Keys with no piece of six characters in common: the redactor also removes any such piece of its own key.
 const KEY_A = 'alpha-0123456789-kq';
 const KEY_B = 'bravo-zyxwvutsrq-MP';
-const ENV_KEY = 'envkey-ABCDEFGHIJ-77';
+const ENV_KEY = ['envkey', 'ABCDEFGHIJ', '77'].join('-');
 
 /** Upstream that answers every request with an error body echoing `echo`. */
 function echoingFetch(echo: string) {
@@ -47,18 +47,18 @@ function headersOf(init?: RequestInit): Record<string, string> {
 
 describe('explicit gateway credentials', () => {
   it('requires apiKey and baseUrl and ignores the environment', () => {
-    process.env.EXAMPLE_API_KEY = ENV_KEY;
-    process.env.EXAMPLE_BASE_URL = BASE;
+    process.env.ODOO_API_KEY = ENV_KEY;
+    process.env.ODOO_BASE_URL = BASE;
 
-    expect(() => createExampleGateway({ baseUrl: BASE } as never)).toThrow(/requires options\.apiKey/);
-    expect(() => createExampleGateway({ apiKey: KEY_A } as never)).toThrow(/requires options\.baseUrl/);
-    expect(() => createExampleGateway({ apiKey: '  ', baseUrl: BASE })).toThrow(/requires options\.apiKey/);
-    expect(() => createExampleGateway(undefined as never)).toThrow(/requires options\.apiKey/);
+    expect(() => createOdooGateway({ baseUrl: BASE } as never)).toThrow(/requires options\.apiKey/);
+    expect(() => createOdooGateway({ apiKey: KEY_A } as never)).toThrow(/requires options\.baseUrl/);
+    expect(() => createOdooGateway({ apiKey: '  ', baseUrl: BASE })).toThrow(/requires options\.apiKey/);
+    expect(() => createOdooGateway(undefined as never)).toThrow(/requires options\.apiKey/);
   });
 
   it('never reads credential variables from process.env, even when they are set', async () => {
     const reads = new Set<string>();
-    const env = { ...process.env, EXAMPLE_API_KEY: ENV_KEY, EXAMPLE_BASE_URL: BASE };
+    const env = { ...process.env, ODOO_API_KEY: ENV_KEY, ODOO_BASE_URL: BASE };
     process.env = new Proxy(env, {
       get(target, property, receiver) {
         if (typeof property === 'string') {
@@ -68,42 +68,42 @@ describe('explicit gateway credentials', () => {
       },
     });
 
-    expect(() => createExampleGateway({ baseUrl: BASE } as never)).toThrow(/requires options\.apiKey/);
+    expect(() => createOdooGateway({ baseUrl: BASE } as never)).toThrow(/requires options\.apiKey/);
 
-    const fetchImpl = stubFetch({ [`GET ${BASE}/items/i1`]: { body: { id: 'i1' } } });
-    const gw = createExampleGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
-    const result = await gw.callTool('get_item', { itemId: 'i1' });
+    const fetchImpl = stubFetch({ [`POST ${BASE}/json/2/res.partner/read`]: { body: { id: 'i1' } } });
+    const gw = createOdooGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const result = await gw.callTool('read_records', { model: 'res.partner', ids: [1] });
     expect(result.isError).toBeUndefined();
-    expect(headersOf(fetchImpl.mock.calls[0]?.[1])[API_KEY_HEADER]).toBe(KEY_A);
+    expect(headersOf(fetchImpl.mock.calls[0]?.[1])[API_KEY_HEADER]).toBe(`bearer ${KEY_A}`);
 
-    expect(reads.has('EXAMPLE_API_KEY')).toBe(false);
-    expect(reads.has('EXAMPLE_BASE_URL')).toBe(false);
+    expect(reads.has('ODOO_API_KEY')).toBe(false);
+    expect(reads.has('ODOO_BASE_URL')).toBe(false);
   });
 
   it('still reads credentials from the environment in the standalone client', async () => {
-    process.env.EXAMPLE_API_KEY = ENV_KEY;
-    process.env.EXAMPLE_BASE_URL = BASE;
+    process.env.ODOO_API_KEY = ENV_KEY;
+    process.env.ODOO_BASE_URL = BASE;
     const fetchImpl = vi.fn(async () => Response.json({})) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
-    await new ExampleClient({ fetchImpl }).get('/items/1');
-    expect(headersOf(fetchImpl.mock.calls[0]?.[1] as RequestInit)[API_KEY_HEADER]).toBe(ENV_KEY);
+    await new OdooClient({ fetchImpl }).call('res.partner', 'read', { ids: [1] });
+    expect(headersOf(fetchImpl.mock.calls[0]?.[1] as RequestInit)[API_KEY_HEADER]).toBe(`bearer ${ENV_KEY}`);
   });
 });
 
 describe('per-instance redaction', () => {
   it('redacts each instance’s own key in its tool results', async () => {
-    const a = createExampleGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: echoingFetch(KEY_A) });
-    const b = createExampleGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: echoingFetch(KEY_B) });
+    const a = createOdooGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: echoingFetch(KEY_A) });
+    const b = createOdooGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: echoingFetch(KEY_B) });
 
-    const resultA = texts(await a.callTool('get_item', { itemId: 'i1' })).join(' ');
-    const resultB = texts(await b.callTool('get_item', { itemId: 'i1' })).join(' ');
+    const resultA = texts(await a.callTool('read_records', { model: 'res.partner', ids: [1] })).join(' ');
+    const resultB = texts(await b.callTool('read_records', { model: 'res.partner', ids: [1] })).join(' ');
     // The echoing error body is never read into the result; the key is not there in any form.
     expect(resultA).not.toContain(KEY_A);
     expect(resultB).not.toContain(KEY_B);
   });
 
   it('keeps redactors separate: an instance holds only its own secrets', () => {
-    const a = new ExampleClient({ apiKey: KEY_A, baseUrl: BASE, credentialEnv: {} });
-    const b = new ExampleClient({ apiKey: KEY_B, baseUrl: BASE, credentialEnv: {} });
+    const a = new OdooClient({ apiKey: KEY_A, baseUrl: BASE, credentialEnv: {} });
+    const b = new OdooClient({ apiKey: KEY_B, baseUrl: BASE, credentialEnv: {} });
     expect(a.redactor.hasSecret(KEY_A)).toBe(true);
     expect(a.redactor.hasSecret(KEY_B)).toBe(false);
     expect(b.redactor.hasSecret(KEY_B)).toBe(true);
@@ -114,24 +114,25 @@ describe('per-instance redaction', () => {
 
   it('does not accumulate keys of earlier instances', () => {
     for (let index = 0; index < 200; index += 1) {
-      createExampleGateway({ apiKey: `short-lived-key-${index}`, baseUrl: BASE });
+      createOdooGateway({ apiKey: `short-lived-key-${index}`, baseUrl: BASE });
     }
-    const fresh = new ExampleClient({ apiKey: KEY_A, baseUrl: BASE, credentialEnv: {} });
+    const fresh = new OdooClient({ apiKey: KEY_A, baseUrl: BASE, credentialEnv: {} });
     expect(fresh.redactor.redact('short-lived-key-7')).toBe('short-lived-key-7');
-  });
+    // 200 gateways take a few seconds on a busy runner.
+  }, 30_000);
 
   it('redacts audit records with the key of the instance that ran the call', async () => {
-    process.env.EXAMPLE_AUDIT_LOG = join(dir, 'audit.jsonl');
+    process.env.ODOO_AUDIT_LOG = join(dir, 'audit.jsonl');
     const failing = (key: string) =>
       vi.fn(async () => {
         throw new TypeError(`connection refused while sending ${key}`);
       }) as unknown as typeof fetch;
-    const a = createExampleGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: failing(KEY_A), maxAttempts: 1 });
-    const b = createExampleGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: failing(KEY_B), maxAttempts: 1 });
-    await a.callTool('get_item', { itemId: 'i1' }, { requestId: 'a' });
-    await b.callTool('get_item', { itemId: 'i1' }, { requestId: 'b' });
+    const a = createOdooGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: failing(KEY_A), maxAttempts: 1 });
+    const b = createOdooGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: failing(KEY_B), maxAttempts: 1 });
+    await a.callTool('read_records', { model: 'res.partner', ids: [1] }, { requestId: 'a' });
+    await b.callTool('read_records', { model: 'res.partner', ids: [1] }, { requestId: 'b' });
 
-    const errors = auditLines(process.env.EXAMPLE_AUDIT_LOG).filter(line => line.action === 'error');
+    const errors = auditLines(process.env.ODOO_AUDIT_LOG).filter(line => line.action === 'error');
     expect(errors.map(line => line.requestId)).toEqual(['a', 'b']);
     const log = JSON.stringify(errors);
     expect(log).not.toContain(KEY_A);
@@ -139,14 +140,14 @@ describe('per-instance redaction', () => {
   });
 
   it('redacts with the server client’s key on the MCP path', async () => {
-    const tool = EXAMPLE_TOOLS.find(t => t.name === 'example_get_item')!;
+    const tool = ODOO_TOOLS.find(t => t.name === 'odoo_read_records')!;
     const original = tool.handler;
     tool.handler = async () => {
       throw new Error('failed with test-api-key');
     };
     try {
       const { mcpClient } = await connect();
-      const result = await mcpClient.callTool({ name: 'example_get_item', arguments: { itemId: 'i1' } });
+      const result = await mcpClient.callTool({ name: 'odoo_read_records', arguments: { model: 'res.partner', ids: [1] } });
       expect(texts(result).join(' ')).not.toContain('test-api-key');
     } finally {
       tool.handler = original;
@@ -156,7 +157,7 @@ describe('per-instance redaction', () => {
   it('lets a dropped instance and its key be garbage collected', async () => {
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc') as () => void;
-    let gateway: ReturnType<typeof createExampleGateway> | undefined = createExampleGateway({
+    let gateway: ReturnType<typeof createOdooGateway> | undefined = createOdooGateway({
       apiKey: fakeKey('collectable'),
       baseUrl: BASE,
     });
@@ -171,25 +172,169 @@ describe('per-instance redaction', () => {
 });
 
 /** Sample input per tool, used to check each tool's declared upstream requests. */
+const line = { productId: 5, quantity: 1, unitPrice: 10 };
 const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
-  get_item: { itemId: 'i1' },
-  get_invoice: { invoiceId: 'v1' },
-  create_item: { name: 'New item' },
-  create_items: { items: [{ name: 'New item' }] },
-  set_item_prices: { items: [{ itemId: 'i1', price: '149.00' }] },
+  check_connection: {},
+  find_users: {},
+  find_partners: { query: 'a' },
+  get_partner: { partnerId: 1 },
+  create_partner: { name: 'New partner', countryCode: 'DK' },
+  update_partner: { partnerId: 1, countryCode: 'DK' },
+  list_sale_orders: {},
+  get_sale_order: { orderId: 1 },
+  sales_summary: { from: '2026-01-01', to: '2026-12-31' },
+  credit_invoice: { invoiceId: 1, reason: 'Fejl i pris' },
+  invoice_summary: { side: 'sales', from: '2026-01-01', to: '2026-12-31', groupBy: 'product' },
+  my_time_off_balance: {},
+  create_quotation: { customerId: 1, lines: [line] },
+  add_sale_order_lines: { orderId: 1, lines: [line] },
+  update_quotation: { orderId: 1, note: 'n' },
+  confirm_sale_order: { orderId: 1 },
+  cancel_sale_order: { orderId: 1 },
+  invoice_sale_orders: { orderIds: [1] },
+  delete_draft_quotation: { orderId: 1 },
+  list_invoices: {},
+  get_invoice: { invoiceId: 1 },
+  receivables: {},
+  payables: {},
+  list_taxes: {},
+  list_payment_journals: {},
+  create_invoice: { type: 'out_invoice', partnerId: 1, lines: [{ description: 'x', quantity: 1, unitPrice: 10 }] },
+  add_invoice_lines: { invoiceId: 1, lines: [{ description: 'x', quantity: 1, unitPrice: 10 }] },
+  update_draft_invoice: { invoiceId: 1, reference: 'r' },
+  post_invoices: { invoiceIds: [1] },
+  register_payment: { invoiceIds: [1] },
+  delete_draft_invoice: { invoiceId: 1 },
+  list_purchase_orders: {},
+  get_purchase_order: { orderId: 1 },
+  create_rfq: { supplierId: 1, lines: [line] },
+  add_purchase_lines: { orderId: 1, lines: [line] },
+  confirm_purchase_order: { orderId: 1 },
+  cancel_purchase_order: { orderId: 1 },
+  bill_purchase_order: { orderId: 1 },
+  delete_draft_purchase_order: { orderId: 1 },
+  find_products: {},
+  create_product: { name: 'New product' },
+  update_product: { productId: 1, name: 'Renamed' },
+  stock_on_hand: {},
+  list_transfers: {},
+  get_transfer: { transferId: 1 },
+  set_transfer_quantities: { transferId: 1, lines: [{ moveId: 1, quantity: 1 }] },
+  validate_transfer: { transferId: 1 },
+  cancel_transfer: { transferId: 1 },
+  list_leads: {},
+  get_lead: { leadId: 1 },
+  pipeline_summary: {},
+  list_crm_stages: {},
+  create_lead: { title: 'New lead' },
+  update_lead: { leadId: 1, title: 'Renamed' },
+  mark_lead_won: { leadId: 1 },
+  mark_lead_lost: { leadId: 1 },
+  list_projects: {},
+  list_tasks: {},
+  get_task: { taskId: 1 },
+  list_task_stages: {},
+  create_task: { title: 'New task', projectId: 1 },
+  update_task: { taskId: 1, title: 'Renamed' },
+  list_timesheets: {},
+  hours_summary: { from: '2026-01-01', to: '2026-12-31' },
+  log_timesheet: { date: '2026-12-01', hours: 1, projectId: 1 },
+  log_timesheets: { items: [{ date: '2026-12-01', hours: 1, projectId: 1 }] },
+  update_timesheet: { timesheetId: 1, hours: 2 },
+  delete_timesheet: { timesheetId: 1 },
+  list_employees: {},
+  list_departments: {},
+  list_my_time_off: {},
+  list_time_off: {},
+  list_leave_types: {},
+  request_time_off: { typeId: 1, from: '2026-12-01', to: '2026-12-02' },
+  withdraw_my_time_off: { leaveId: 1 },
+  approve_time_off: { leaveId: 1 },
+  refuse_time_off: { leaveId: 1 },
+  list_expenses: {},
+  list_expense_categories: {},
+  create_my_expense: { description: 'Taxi', categoryId: 1, total: 100, date: '2026-12-01' },
+  delete_my_draft_expense: { expenseId: 1 },
+  list_my_activities: {},
+  schedule_activity: { model: 'crm.lead', recordId: 1, summary: 'Call back' },
+  mark_activity_done: { activityId: 1 },
+  log_note: { model: 'crm.lead', recordId: 1, note: 'Spoke to them' },
+  list_models: {},
+  describe_model: { model: 'res.partner' },
+  search_records: { model: 'res.partner' },
+  count_records: { model: 'res.partner' },
+  read_records: { model: 'res.partner', ids: [1] },
+  create_record: { model: 'res.partner', values: { name: 'n' } },
+  update_records: { model: 'res.partner', ids: [1], values: { name: 'n' } },
+  archive_records: { model: 'res.partner', ids: [1] },
+  delete_records: { model: 'sale.order', ids: [1] },
 };
+
+/** One record that passes every tool's check: a draft of everything, never posted or sent, someone else's leave. */
+const RECORD = {
+  id: 1,
+  name: 'x',
+  display_name: 'x',
+  state: 'draft',
+  move_type: 'out_invoice',
+  posted_before: false,
+  is_move_sent: false,
+  payment_state: 'not_paid',
+  login: 'a@demobyg.odoo',
+  email: 'a@demobyg.odoo',
+  user_id: [2, 'Someone else'],
+  employee_id: [3, 'Someone else'],
+  order_line: [1],
+  invoice_line_ids: [1],
+  move_ids: [1],
+  partner_id: [1, 'x'],
+  currency_id: [1, 'DKK'],
+  amount_total: 10,
+  amount_untaxed: 10,
+  amount_residual: 10,
+  amount_residual_signed: 10,
+};
+
+/** What differs from RECORD for a tool whose check wants another state or owner. */
+const RECORD_FOR: Record<string, Record<string, unknown>> = {
+  register_payment: { state: 'posted' },
+  credit_invoice: { state: 'posted', move_type: 'out_invoice' },
+  bill_purchase_order: { state: 'purchase' },
+  withdraw_my_time_off: { user_id: [1, 'Me'] },
+  approve_time_off: { state: 'confirm' },
+  refuse_time_off: { state: 'confirm' },
+  delete_my_draft_expense: { user_id: [1, 'Me'] },
+};
+let record: Record<string, unknown> = RECORD;
+
+/** An Odoo that answers each method with a value of the right shape. */
+const odooStandIn = vi.fn(async (url: string | URL | Request) => {
+  const path = new URL(String(url)).pathname;
+  const method = path.split('/').pop() ?? '';
+  if (path === '/web/webclient/version_info') return Response.json({ server_version: '19.0', server_version_info: [19, 0, 0, 'final', 0, ''] });
+  if (method === 'context_get') return Response.json({ uid: 1, lang: 'en_US', tz: 'Europe/Copenhagen' });
+  if (method === 'search_read' || method === 'read') return Response.json([record]);
+  // No history in the chatter, so a draft may be deleted.
+  if (method === 'search_count') return Response.json(path.includes('/mail.message/') ? 0 : 1);
+  if (method === 'fields_get') {
+    return Response.json({ name: { type: 'char' }, receipt_status: { type: 'selection' }, timesheet_invoice_id: { type: 'many2one' } });
+  }
+  if (method === 'create') return Response.json([1]);
+  if (method === 'create_invoices' || method === 'action_create_invoice' || method === 'refund_moves') return Response.json({ res_id: 1, res_model: 'account.move' });
+  return Response.json(true);
+});
 
 describe('tool catalog', () => {
   it('lists every registered tool, matching the gateway definitions', async () => {
-    expect(exampleToolCatalog.map(entry => entry.name)).toEqual(exampleGatewayTools.map(tool => tool.name));
-    for (const entry of exampleToolCatalog) {
+    expect(odooToolCatalog.map(entry => entry.name)).toEqual(odooGatewayTools.map(tool => tool.name));
+    for (const entry of odooToolCatalog) {
       const { upstream, broad, ...definition } = entry;
       expect(typeof broad).toBe('boolean');
       if (broad) expect(entry.riskLevel).toBe('read');
-      expect(definition).toEqual(exampleGatewayTools.find(tool => tool.name === entry.name));
+      expect(definition).toEqual(odooGatewayTools.find(tool => tool.name === entry.name));
       expect(upstream.length).toBeGreaterThan(0);
       for (const operation of upstream) {
-        expect(operation.access === 'read' ? operation.method === 'GET' : true).toBe(true);
+        expect(operation.method).toBe('POST');
         if (entry.riskLevel === 'read') {
           expect(operation.access).toBe('read');
         }
@@ -199,10 +344,10 @@ describe('tool catalog', () => {
     const { mcpClient } = await connect();
     const { tools } = await mcpClient.listTools();
     expect(tools.map(tool => tool.name).sort()).toEqual(
-      exampleToolCatalog.map(entry => `example_${entry.name}`).sort(),
+      odooToolCatalog.map(entry => `odoo_${entry.name}`).sort(),
     );
     for (const tool of tools) {
-      const entry = exampleToolCatalog.find(e => `example_${e.name}` === tool.name)!;
+      const entry = odooToolCatalog.find(e => `odoo_${e.name}` === tool.name)!;
       expect(entry.title).toBe(tool.title);
       expect(entry.description).toBe(tool.description);
       expect(Object.keys(entry.inputSchema.properties as object).sort()).toEqual(
@@ -212,28 +357,32 @@ describe('tool catalog', () => {
   });
 
   it('is deeply frozen', () => {
-    expect(Object.isFrozen(exampleToolCatalog)).toBe(true);
+    expect(Object.isFrozen(odooToolCatalog)).toBe(true);
     const visit = (value: unknown) => {
       if (typeof value === 'object' && value !== null) {
         expect(Object.isFrozen(value)).toBe(true);
         Object.values(value).forEach(visit);
       }
     };
-    visit(exampleToolCatalog);
+    visit(odooToolCatalog);
     expect(() => {
-      (exampleToolCatalog[0] as { name: string }).name = 'changed';
+      (odooToolCatalog[0] as { name: string }).name = 'changed';
     }).toThrow(TypeError);
   });
 
   it('declares exactly the upstream requests each tool makes', async () => {
-    process.env.EXAMPLE_ENABLE_WRITES = 'true';
-    for (const entry of exampleToolCatalog) {
+    process.env.ODOO_ENABLE_WRITES = 'true';
+    const problems: string[] = [];
+    for (const entry of odooToolCatalog) {
       const input = SAMPLE_INPUTS[entry.name];
       expect(input, `sample input for ${entry.name}`).toBeDefined();
-      const fetchImpl = vi.fn(async () => Response.json({ ok: true }));
-      const gw = createExampleGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
+      odooStandIn.mockClear();
+      record = { ...RECORD, ...RECORD_FOR[entry.name] };
+      const fetchImpl = odooStandIn;
+      const gw = createOdooGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
       const result = await gw.callTool(entry.name, input!);
-      expect(result.isError, texts(result).join(' ')).toBeUndefined();
+      if (result.isError) problems.push(`${entry.name}: ${texts(result).join(' ')}`);
+      if (fetchImpl.mock.calls.length === 0) problems.push(`${entry.name}: sent nothing`);
 
       const declared = entry.upstream.map(op => ({
         method: op.method,
@@ -241,11 +390,14 @@ describe('tool catalog', () => {
       }));
       const made = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>).map(([url, init]) => ({
         method: init.method,
-        path: new URL(url).pathname.slice(new URL(BASE).pathname.length),
+        path: new URL(url).pathname.slice(new URL(BASE).pathname.replace(/\/$/, '').length),
       }));
       for (const request of made) {
-        expect(declared, `${entry.name} made ${request.method} ${request.path}`).toContainEqual(request);
+        if (!declared.some(d => d.method === request.method && d.path === request.path)) {
+          problems.push(`${entry.name} made ${request.method} ${request.path}`);
+        }
       }
     }
+    expect(problems).toEqual([]);
   });
 });

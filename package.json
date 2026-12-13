@@ -1,8 +1,8 @@
 {
-  "name": "mcp-server-example",
-  "version": "0.8.1",
-  "mcpName": "io.github.borgels/mcp-server-example",
-  "description": "Unofficial MCP server for the Example API.",
+  "name": "mcp-server-odoo",
+  "version": "0.1.0",
+  "mcpName": "io.github.borgels/mcp-server-odoo",
+  "description": "Unofficial MCP server for Odoo: sales, invoicing, purchase, inventory, CRM, projects and HR, with fixed limits.",
   "type": "module",
   "main": "./dist/transports/stdio.js",
   "exports": {
@@ -20,7 +20,7 @@
     ".env.example"
   ],
   "bin": {
-    "mcp-server-example": "./dist/transports/stdio.js"
+    "mcp-server-odoo": "./dist/transports/stdio.js"
   },
   "scripts": {
     "build": "tsup src/transports/stdio.ts src/transports/http.ts src/gateway.ts --format esm --dts --clean --sourcemap",
@@ -33,12 +33,17 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/borgels/mcp-server-example.git"
+    "url": "git+https://github.com/borgels/mcp-server-odoo.git"
   },
   "keywords": [
     "mcp",
     "model-context-protocol",
-    "example"
+    "odoo",
+    "erp",
+    "accounting",
+    "invoicing",
+    "crm",
+    "inventory"
   ],
   "author": "",
   "license": "FSL-1.1-ALv2",
@@ -46,11 +51,13 @@
     "node": ">=22"
   },
   "bugs": {
-    "url": "https://github.com/borgels/mcp-server-example/issues"
+    "url": "https://github.com/borgels/mcp-server-odoo/issues"
   },
-  "homepage": "https://github.com/borgels/mcp-server-example#readme",
+  "homepage": "https://github.com/borgels/mcp-server-odoo#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "ipaddr.js": "2.5.0",
+    "undici": "8.14.1",
     "zod": "^4.6.7"
   },
   "overrides": {

@@ -1,13 +1,14 @@
 import { z } from 'zod/v4';
-import { UNTRUSTED_CONTENT_NOTE } from './example/annotations.js';
-import { ExampleClient, type ExampleClientOptions } from './example/client.js';
+import { UNTRUSTED_CONTENT_NOTE } from './odoo/annotations.js';
+import { OdooClient, type OdooClientOptions } from './odoo/client.js';
+import { normalizeOdooBaseUrl } from './odoo/address.js';
 import {
   isToolDisabled,
   resolveInstancePolicy,
   runInCallScope,
   TOOL_PREFIX,
   type InstancePolicy,
-} from './example/policy.js';
+} from './odoo/policy.js';
 import { ActAsRefusedError, actAsRefusalInForm, normaliseActAs, type ActAs, type ActAsRefusal } from './act-as.js';
 import { ConfigError } from './config-env.js';
 import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata, type Redactor } from './errors.js';
@@ -18,37 +19,39 @@ import { FUNCTIONS_VERSION, type FunctionId } from './functions.js';
 import {
   asBatchOutcome,
   auditRejectedCall,
-  EXAMPLE_TOOLS,
+  ODOO_TOOLS,
   executeTool,
   findTool,
   validateStartupConfig,
   type CallContext,
   type ToolDefinition,
   type UpstreamOperation,
-} from './tools/example.js';
+} from './tools/odoo.js';
 
 /**
  * Embeddable entry point (package export `./gateway`): an embedding host,
  * such as an MCP gateway that does its own per-user authorization, lists
  * `tools` and invokes `callTool`. Tool definitions, input validation,
  * instance policy and audit are shared with the MCP server in
- * src/tools/example.ts.
+ * src/tools/odoo.ts.
  *
  * Several gateway instances (for example one per tenant) can run in one
  * process. Each instance uses only the credentials passed to
- * createExampleGateway (never EXAMPLE_API_KEY or EXAMPLE_BASE_URL from the
+ * createOdooGateway (never ODOO_API_KEY or ODOO_BASE_URL from the
  * environment) and redacts errors with its own secrets only.
  *
  * Instance policy (writes, disabled tools, audit) comes from the host when it
- * passes `policy`: that instance then reads none of EXAMPLE_ENABLE_WRITES,
- * EXAMPLE_DISABLED_TOOLS, EXAMPLE_AUDIT_LOG or EXAMPLE_ALLOW_CUSTOM_BASE_URL,
+ * passes `policy`: that instance then reads none of ODOO_ENABLE_WRITES,
+ * ODOO_DISABLED_TOOLS, ODOO_AUDIT_LOG or ODOO_ALLOW_CUSTOM_BASE_URL,
  * so two tenants in one process can have different settings. Without
  * `policy` the instance uses the environment, as the MCP server does. Limits
  * (timeouts, retries) are still read from the environment and apply to every
  * instance.
  */
 
-export type { AuditSink, InstancePolicy } from './example/policy.js';
+export type { AuditSink, InstancePolicy } from './odoo/policy.js';
+export { ADDRESS_REFUSED, normalizeOdooBaseUrl } from './odoo/address.js';
+export { KIND_TEXT as ODOO_ERROR_TEXTS, type OdooErrorKind, type OdooProtocol } from './odoo/client.js';
 export { ACT_AS_REFUSALS, ACT_AS_TEXTS } from './act-as.js';
 export { MAX_BATCH_ITEMS } from './batch.js';
 export { FUNCTIONS, FUNCTIONS_VERSION, functionLabelProblems, isFunctionId } from './functions.js';
@@ -157,11 +160,20 @@ export interface GatewayToolCatalogEntry {
   readonly broad: boolean;
 }
 
-export interface ExampleGatewayOptions extends Omit<ExampleClientOptions, 'apiKey' | 'baseUrl' | 'credentialEnv'> {
-  /** API key of this instance. Required; never read from the environment. */
+export interface OdooGatewayOptions
+  extends Omit<OdooClientOptions, 'apiKey' | 'baseUrl' | 'credentialEnv' | 'pinToPublicAddresses' | 'allowCustomBaseUrl'> {
+  /** API key of an Odoo user (the person's own). Required; never read from the environment. */
   apiKey: string;
-  /** API base URL of this instance. Required; never read from the environment. */
+  /**
+   * The company's Odoo address, such as https://example.odoo.com. Required; never read from the environment. Checked
+   * with normalizeOdooBaseUrl (https, a public host name, nothing after it); where the name points is checked on every
+   * connection (public addresses only).
+   */
   baseUrl: string;
+  /** The database, when the address serves several (X-Odoo-Database), and always for the older JSON-RPC. */
+  database?: string;
+  /** The login of the key's user, for the older JSON-RPC (Odoo 17 and 18) only. */
+  login?: string;
   /**
    * Instance policy from the host. When given, the instance reads no policy
    * or audit variables from the environment (see InstancePolicy). A host
@@ -228,16 +240,16 @@ function deepFreeze<T>(value: T): T {
 }
 
 /** All tools, as gateway definitions (names without the prefix). */
-export const exampleGatewayTools: GatewayToolDefinition[] = EXAMPLE_TOOLS.map(toGatewayDefinition);
+export const odooGatewayTools: GatewayToolDefinition[] = ODOO_TOOLS.map(toGatewayDefinition);
 
 /**
  * The tool catalog: every tool with its gateway definition and the upstream
  * requests it may make. Generated from the same tool table as the MCP server
- * and `exampleGatewayTools`, and deeply frozen. Hosts can use it to build
+ * and `odooGatewayTools`, and deeply frozen. Hosts can use it to build
  * their own permission model without creating a gateway instance.
  */
-export const exampleToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
-  EXAMPLE_TOOLS.map(tool => ({
+export const odooToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
+  ODOO_TOOLS.map(tool => ({
     ...toGatewayDefinition(tool),
     upstream: tool.upstream.map(operation => ({ ...operation })),
     broad: tool.broad === true,
@@ -247,20 +259,20 @@ export const exampleToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze
 /**
  * What the server says about itself for a host that labels and checks tools: the version of the business function
  * list its tools are labelled against (src/functions.ts), and the vendor's API version when it is known (`"v2"`, a
- * date), so a host can see when either has changed. The Example API has no version of its own, so it is null here.
+ * date), so a host can see when either has changed. Odoo's is the API the server speaks first: JSON-2 (Odoo 19 and later).
  */
 export interface GatewayServerInfo {
   readonly functionsVersion: number;
   readonly vendorApi: string | null;
 }
 
-export const exampleServerInfo: GatewayServerInfo = Object.freeze({ functionsVersion: FUNCTIONS_VERSION, vendorApi: null });
+export const odooServerInfo: GatewayServerInfo = Object.freeze({ functionsVersion: FUNCTIONS_VERSION, vendorApi: 'json-2' });
 
-function requiredCredential(options: ExampleGatewayOptions, name: 'apiKey' | 'baseUrl'): string {
-  const value: unknown = (options as Partial<ExampleGatewayOptions> | undefined)?.[name];
+function requiredCredential(options: OdooGatewayOptions, name: 'apiKey' | 'baseUrl'): string {
+  const value: unknown = (options as Partial<OdooGatewayOptions> | undefined)?.[name];
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ConfigError(
-      `createExampleGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
+      `createOdooGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
     );
   }
   // Key admission (src/key-admission.ts): printable ASCII of 16 characters or more, sharing no piece with any text of
@@ -275,11 +287,11 @@ function requiredCredential(options: ExampleGatewayOptions, name: 'apiKey' | 'ba
  * Create one gateway instance. `apiKey` and `baseUrl` are required and
  * are the only credentials the instance uses; a missing value fails here.
  */
-export function createExampleGateway(options: ExampleGatewayOptions) {
+export function createOdooGateway(options: OdooGatewayOptions) {
   let apiKey: string | undefined;
   let guard: Redactor | undefined;
   // What the host gave, admitted or not: every error is masked against it.
-  const given: unknown = (options as Partial<ExampleGatewayOptions> | undefined)?.apiKey;
+  const given: unknown = (options as Partial<OdooGatewayOptions> | undefined)?.apiKey;
   const secrets = typeof given === 'string' ? [given, given.trim()] : [];
   try {
     // Admission first, before a redactor is built from the key.
@@ -316,23 +328,27 @@ export function createExampleGateway(options: ExampleGatewayOptions) {
   }
 }
 
-function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
-  const baseUrl = requiredCredential(options, 'baseUrl');
+function buildGateway(options: OdooGatewayOptions, apiKey: string) {
+  const baseUrl = normalizeOdooBaseUrl(requiredCredential(options, 'baseUrl'));
   const { policy: hostPolicy, ...clientOptions } = options;
+  if (clientOptions.resolveHost !== undefined && typeof clientOptions.resolveHost !== 'function') {
+    throw new ConfigError('options.resolveHost must be a function.');
+  }
   const policy =
-    hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy, EXAMPLE_TOOLS.map(tool => tool.name));
+    hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy, ODOO_TOOLS.map(tool => tool.name));
   if (policy === undefined) {
     // In a scope of its own: a gateway created from inside another instance's call (its audit sink or its fetch)
     // validates against the environment, never against that instance's policy.
     runInCallScope({}, () => validateStartupConfig());
   }
-  const client = new ExampleClient({
+  const client = new OdooClient({
     ...clientOptions,
     apiKey,
     baseUrl,
     credentialEnv: {},
-    // Under a host's policy nothing is read from the environment, this switch included.
-    ...(policy ? { allowCustomBaseUrl: clientOptions.allowCustomBaseUrl ?? false } : {}),
+    // The address is the customer's own: connections go only to its public addresses (network.ts).
+    pinToPublicAddresses: true,
+    allowCustomBaseUrl: true,
   });
   const redactor: SecretRedactor = client.redactor;
   // Every call in a scope of its own, with or without a host policy: a call made from inside another
@@ -341,8 +357,8 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
     runInCallScope({ ...(policy ? { policy } : {}), redactor, ...(actAs ? { actAs } : {}) }, work);
 
   return {
-    /** Tools enabled on this instance (the policy's or EXAMPLE_DISABLED_TOOLS' disabled tools are left out). */
-    tools: underPolicy(() => exampleGatewayTools.filter(tool => !isToolDisabled(tool.name))),
+    /** Tools enabled on this instance (the policy's or ODOO_DISABLED_TOOLS' disabled tools are left out). */
+    tools: underPolicy(() => odooGatewayTools.filter(tool => !isToolDisabled(tool.name))),
     callTool(toolName: string, input: GatewayJsonObject = {}, context?: GatewayCallContext): Promise<GatewayToolResult> {
       // The whole result, text and data (keys included, numbers by their string form), with this instance's secrets
       // redacted: upstream data can echo the key, and so can an error. Redacted first, as data and depth-limited, and
@@ -389,7 +405,7 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
       const tool = name ? findTool(`${TOOL_PREFIX}${stripPrefix(name)}`) : undefined;
       if (!tool) {
         // Redacted before it is cut short: a cut key would no longer match the redactor.
-        const reason = `Unsupported Example gateway tool: ${redactor.redact(String(toolName)).slice(0, 100)}`;
+        const reason = `Unsupported Odoo gateway tool: ${redactor.redact(String(toolName)).slice(0, 100)}`;
         await auditRejectedCall(String(toolName), input, reason, context);
         return errorResult(redactor.redact(reason));
       }
@@ -426,8 +442,8 @@ function actAsRefused(refusal: ActAsRefusal): GatewayToolResult {
   return { ...errorResult(new ActAsRefusedError(refusal).message), actAsRefused: refusal };
 }
 
-/** One gateway instance, as returned by createExampleGateway. */
-export type ExampleGateway = ReturnType<typeof createExampleGateway>;
+/** One gateway instance, as returned by createOdooGateway. */
+export type OdooGateway = ReturnType<typeof createOdooGateway>;
 
 /** The data as it came; callTool redacts it and only then copies it as JSON. */
 function jsonResult(text: string, structuredContent: unknown): GatewayToolResult {
