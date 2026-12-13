@@ -85,6 +85,9 @@ describe('secrets are not reached another way', () => {
       { model: 'res.users', ids: [7], fields: ['google_calendar_token'] },
       { model: 'res.users', ids: [7], fields: ['signature'] },
       { model: 'res.partner', ids: [7], fields: ['x_stripe_secret_key'] },
+      { model: 'hr.employee', ids: [7], fields: ['name'] },
+      { model: 'hr.employee.public', ids: [7], fields: ['pin'] },
+      { model: 'res.company', ids: [1], fields: ['attendance_kiosk_url'] },
     ]) {
       const { result, requests } = await call('read_records', input);
       expect(result.isError, JSON.stringify(input)).toBe(true);
@@ -128,9 +131,18 @@ describe('secrets are not reached another way', () => {
 
 describe('history', () => {
   it('keeps a done activity and a quotation that was sent before', async () => {
-    const done = await call('delete_records', { model: 'mail.activity', ids: [5] }, { [at('mail.activity', 'read')]: { body: [{ id: 5, active: false }] } });
-    expect(done.result.isError).toBe(true);
-    expect(done.requests.map(r => r.path)).toEqual(['mail.activity/read']);
+    // Activities, mail and notes are changed only through their own tools: never restored, reassigned or deleted here.
+    for (const [name, input] of <Array<[string, GatewayJsonObject]>>[
+      ['delete_records', { model: 'mail.activity', ids: [5] }],
+      ['archive_records', { model: 'mail.activity', ids: [5], restore: true }],
+      ['update_records', { model: 'mail.activity', ids: [6], values: { user_id: 8 } }],
+      ['update_records', { model: 'hr.leave.type', ids: [3], values: { leave_validation_type: 'no_validation' } }],
+      ['update_records', { model: 'account.code.mapping', ids: [420001], values: { code: '999999' } }],
+    ]) {
+      const done = await call(name, input);
+      expect(done.result.isError, JSON.stringify(input)).toBe(true);
+      expect(done.requests).toEqual([]);
+    }
 
     const sentBefore = await call('delete_draft_quotation', { orderId: 9 }, {
       [at('sale.order', 'read')]: { body: [{ id: 9, state: 'draft' }] },
@@ -138,6 +150,15 @@ describe('history', () => {
     });
     expect(sentBefore.result.isError).toBe(true);
     expect(sentBefore.requests.map(r => r.path)).not.toContain('sale.order/unlink');
+
+    // A note or message counts as history, as a mail or a tracked change does.
+    const checked = await call('delete_draft_invoice', { invoiceId: 9 }, {
+      [at('account.move', 'read')]: { body: [{ id: 9, state: 'draft', posted_before: false, is_move_sent: false, move_type: 'out_invoice' }] },
+      [at('mail.message', 'search_count')]: { body: 1 },
+    });
+    expect(checked.result.isError).toBe(true);
+    const domain = checked.requests.find(r => r.path === 'mail.message/search_count')!.body.domain;
+    expect(domain).toContainEqual(['message_type', 'in', ['email', 'email_outgoing', 'comment']]);
   });
 
   it('creates an activity without the mail to the assignee', async () => {
@@ -254,6 +275,10 @@ describe('credit notes', () => {
     expect(result.isError).toBeUndefined();
     expect(requests.map(r => r.path)).toEqual(['account.move/read', 'account.move.reversal/create', 'account.move.reversal/refund_moves', 'account.move/read']);
     expect(requests[1]!.body).toMatchObject({ vals_list: [{ reason: 'Fejl i pris' }], context: { active_model: 'account.move', active_ids: [4] } });
+
+    const future = await call('credit_invoice', { invoiceId: 4, reason: 'x', date: '2999-01-01' });
+    expect(future.result.isError).toBe(true);
+    expect(future.requests).toEqual([]);
 
     const draft = await call('credit_invoice', { invoiceId: 4, reason: 'x' }, { [at('account.move', 'read')]: { body: [{ id: 4, state: 'draft', move_type: 'out_invoice' }] } });
     expect(draft.result.isError).toBe(true);

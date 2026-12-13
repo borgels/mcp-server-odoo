@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import type { UpstreamClient } from './client.js';
+import { refuseWithHistory } from './generic.js';
 import {
   amount,
   createOne,
@@ -313,6 +314,8 @@ export async function postInvoices(client: UpstreamClient, input: { invoiceIds: 
  * the whole invoice, with the reason, which can be changed and posted afterwards. Nothing is sent, and no money moves.
  */
 export async function creditInvoice(client: UpstreamClient, input: { invoiceId: number; reason: string; date?: string }) {
+  // A future date would make Odoo post the credit note by itself on that day (auto_post); it stays a draft until posted.
+  if (input.date && input.date > today()) throw new Error('A credit note is dated today or earlier; it is posted afterwards with post_invoices.');
   const move = await readMove(client, input.invoiceId);
   if (move.state !== 'posted' || !(MOVE_TYPES as readonly unknown[]).includes(move.move_type)) {
     throw new Error('Only a posted invoice or bill can be credited. A draft is changed or deleted instead.');
@@ -370,6 +373,7 @@ export async function deleteDraftInvoice(client: UpstreamClient, input: { invoic
   if (move.state !== 'draft' || move.posted_before === true || move.is_move_sent === true) {
     throw new Error('Only a draft that was never posted or sent can be deleted. A posted invoice is corrected with a credit note.');
   }
+  await refuseWithHistory(client, 'account.move', [input.invoiceId]);
   await client.call('account.move', 'unlink', { ids: [input.invoiceId] });
   return { deleted: true, id: String(input.invoiceId) };
 }

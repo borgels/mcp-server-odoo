@@ -23,6 +23,9 @@ const NEVER_READ_MODELS: ReadonlySet<string> = new Set([
   'ir.mail_server',
   'payment.provider',
   'payment.token',
+  // The private employee record: personal number, PIN, private address and bank account. Colleagues are read from
+  // hr.employee.public (list_employees).
+  'hr.employee',
 ]);
 
 /**
@@ -66,7 +69,7 @@ const READABLE_USER_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /** A field whose name says it holds a secret, a token or a key, whatever module added it. */
-const SECRET_FIELD = /(passw|secret|token|api_?key|apikey|private_key|_key$|^key$|totp|(^|_)otp(_|$)|credential|signup|oauth|hash)/;
+const SECRET_FIELD = /(passw|secret|token|api_?key|apikey|private_key|_key$|^key$|totp|(^|_)otp(_|$)|(^|_)pin($|_)|kiosk|credential|signup|oauth|hash)/;
 
 /** Fields no tool reads: secrets, and file contents (large; a file is read in Odoo). */
 const NEVER_READ_FIELDS: ReadonlySet<string> = new Set([
@@ -133,6 +136,13 @@ const NEVER_WRITE_MODELS: ReadonlySet<string> = new Set([
   'hr.payroll.structure',
   'hr.expense.sheet',
   'website',
+  // Writes through to the chart of accounts (its inverse sets account.account.code).
+  'account.code.mapping',
+  // Settings of approval and accrual: who must approve leave, and how days are earned.
+  'hr.leave.type',
+  'hr.leave.accrual.plan',
+  'hr.leave.accrual.level',
+  'hr.employee',
 ]);
 
 /** Model prefixes no generic tool changes. */
@@ -157,6 +167,8 @@ const NEVER_WRITE_PREFIXES: readonly string[] = [
   'web_editor.',
   'website.',
   'digest.',
+  // Mail, activities, followers and notes: only through the tools for activities and notes, which never send mail.
+  'mail.',
 ];
 
 /**

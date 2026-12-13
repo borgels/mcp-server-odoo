@@ -283,11 +283,10 @@ const DELETE_RULES: Readonly<Record<string, { fields: string[]; ok: (r: OdooReco
     fields: ['state', 'posted_before', 'is_move_sent'],
     ok: r => r.state === 'draft' && r.posted_before !== true && r.is_move_sent !== true,
     rule: 'a draft never posted or sent',
+    history: true,
   },
   'stock.picking': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a draft transfer', history: true },
   'hr.expense': { fields: ['state'], ok: r => r.state === 'draft', rule: 'a draft expense', history: true },
-  // A done activity is kept archived (Odoo 18 and later) as history; only one still planned (active) is deleted.
-  'mail.activity': { fields: ['active'], ok: r => r.active !== false, rule: 'a planned activity, not one marked done' },
   'crm.lead': { fields: ['type', 'stage_id', 'message_ids'], ok: () => false, rule: 'never (archive or mark it lost instead)' },
 });
 
@@ -310,8 +309,9 @@ export async function deleteRecords(client: UpstreamClient, input: { model: stri
 }
 
 /**
- * A draft today may have been sent or confirmed before and set back to draft. Odoo keeps that in the chatter: a mail
- * sent from the record, or a tracked change of a field such as the state. A record with either is not deleted.
+ * A draft today may have been sent or confirmed before and set back to draft, or discussed. Odoo keeps that in the
+ * chatter: a mail sent from the record, a message or note someone wrote, or a tracked change of a field such as the state.
+ * A record with any of them is not deleted. Odoo's own automatic message on creation is a notification, not history.
  */
 export async function refuseWithHistory(client: UpstreamClient, model: string, ids: readonly number[]): Promise<void> {
   const count = await client.call<unknown>('mail.message', 'search_count', {
@@ -319,13 +319,13 @@ export async function refuseWithHistory(client: UpstreamClient, model: string, i
       ['model', '=', model],
       ['res_id', 'in', [...ids]],
       '|',
-      ['message_type', 'in', ['email', 'email_outgoing']],
+      ['message_type', 'in', ['email', 'email_outgoing', 'comment']],
       ['tracking_value_ids', '!=', false],
     ],
   });
   if (typeof count !== 'number') throw new Error('Odoo did not say whether the record has history, so nothing was deleted.');
   if (count > 0) {
-    throw new Error('The record has history in Odoo (it was sent, or its state or other tracked fields changed), so it is not deleted. Cancel or archive it instead. Nothing was deleted.');
+    throw new Error('The record has history in Odoo (it was sent, someone wrote on it, or its state or other tracked fields changed), so it is not deleted. Cancel or archive it instead. Nothing was deleted.');
   }
 }
 

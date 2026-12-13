@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import type { UpstreamClient } from './client.js';
+import { refuseWithHistory } from './generic.js';
 import {
   amount,
   createOne,
@@ -219,6 +220,7 @@ export async function withdrawMyTimeOff(client: UpstreamClient, input: { uid: nu
   const leave = await readOne(client, 'hr.leave', input.leaveId, ['state', 'employee_id', 'user_id']);
   if (ref(leave.user_id)?.id !== String(input.uid)) throw new Error('Only your own request can be withdrawn here.');
   if (leave.state !== 'draft' && leave.state !== 'confirm') throw new Error('Only a request that is not yet approved can be withdrawn.');
+  await refuseWithHistory(client, 'hr.leave', [input.leaveId]);
   await client.call('hr.leave', 'unlink', { ids: [input.leaveId] });
   return { deleted: true, id: String(input.leaveId) };
 }
@@ -305,6 +307,7 @@ export async function deleteMyDraftExpense(client: UpstreamClient, input: { uid:
     : [];
   if (!employee || ref(employee.user_id)?.id !== String(input.uid)) throw new Error('Only your own expense can be deleted here.');
   if (expense.state !== 'draft') throw new Error('Only an expense that is still a draft can be deleted.');
+  await refuseWithHistory(client, 'hr.expense', [input.expenseId]);
   await client.call('hr.expense', 'unlink', { ids: [input.expenseId] });
   return { deleted: true, id: String(input.expenseId) };
 }

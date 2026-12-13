@@ -777,7 +777,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: WRITE,
     returnsUpstreamContent: false,
     summary: 'Deleted the draft.',
-    upstream: [op('account.move', 'read'), op('account.move', 'unlink')],
+    upstream: [op('account.move', 'read'), op('mail.message', 'search_count'), op('account.move', 'unlink')],
     // Deleting a draft is none of the business functions.
     functions: [],
     handler: (client, input) => deleteDraftInvoice(client, input),
@@ -1454,7 +1454,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     returnsUpstreamContent: false,
     person: true,
     summary: 'Withdrew the request.',
-    upstream: [USER, op('hr.leave', 'read'), op('hr.leave', 'unlink')],
+    upstream: [USER, op('hr.leave', 'read'), op('mail.message', 'search_count'), op('hr.leave', 'unlink')],
     // Withdrawing a request is none of the business functions.
     functions: [],
     handler: (client, input, ctx) => withdrawMyTimeOff(client, { ...input, uid: ctx.uid! }),
@@ -1552,7 +1552,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     returnsUpstreamContent: false,
     person: true,
     summary: 'Deleted the expense.',
-    upstream: [USER, op('hr.expense', 'read'), op('hr.employee.public', 'read'), op('hr.expense', 'unlink')],
+    upstream: [USER, op('hr.expense', 'read'), op('hr.employee.public', 'read'), op('mail.message', 'search_count'), op('hr.expense', 'unlink')],
     // Deleting a draft is none of the business functions.
     functions: [],
     handler: (client, input, ctx) => deleteMyDraftExpense(client, { ...input, uid: ctx.uid! }),
