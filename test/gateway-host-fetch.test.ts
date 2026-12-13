@@ -6,14 +6,16 @@ import { BASE } from './helpers.js';
 
 const KEY = ['host-fetch', 'test-key', '0123'].join('-');
 
-function gateway(addresses: readonly string[] | Error | 'hang', timeoutMs?: number) {
+function gateway(addresses: readonly string[] | Error | 'hang' | (() => Promise<readonly string[]>), timeoutMs?: number, maxAttempts = 1) {
   const seen: string[] = [];
   const gw = createOdooGateway({
     apiKey: KEY,
     baseUrl: BASE,
-    maxAttempts: 1,
+    maxAttempts,
+    retryBaseDelayMs: 0,
     ...(timeoutMs ? { timeoutMs } : {}),
     resolveHost: async () => {
+      if (typeof addresses === 'function') return addresses();
       if (addresses === 'hang') return new Promise<readonly string[]>(() => {});
       if (addresses instanceof Error) throw addresses;
       return addresses;
@@ -53,5 +55,18 @@ describe('the host fetch', () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toMatch(/timed out/);
     expect(seen).toEqual([]);
+  });
+
+  it('tries a read again after a passing failure of the lookup', async () => {
+    let lookups = 0;
+    const flaky = async () => {
+      lookups += 1;
+      if (lookups === 1) throw Object.assign(new Error('try again'), { code: 'EAI_AGAIN' });
+      return ['93.184.216.34'];
+    };
+    const { seen, run } = gateway(flaky, undefined, 3);
+    expect((await run()).isError).toBeUndefined();
+    expect(lookups).toBe(2);
+    expect(seen.length).toBe(1);
   });
 });

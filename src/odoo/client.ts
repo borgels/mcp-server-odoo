@@ -522,7 +522,9 @@ export class OdooClient implements UpstreamClient {
       });
     } catch (error) {
       if (isTimeoutError(error)) throw error;
-      throw new Error('The Odoo address could not be resolved.', { cause: { code: 'ENOTFOUND' } });
+      // A passing failure of the resolver (EAI_AGAIN) is retried like one from fetch; anything else is "not found".
+      const passing = causeCodes(error).includes('EAI_AGAIN');
+      throw new TypeError('The Odoo address could not be resolved.', { cause: { code: passing ? 'EAI_AGAIN' : 'ENOTFOUND' } });
     }
     if (addresses.length === 0 || !addresses.every(isPublicAddress)) {
       throw new Error('Refused private address.', { cause: { code: 'ERR_ODOO_PRIVATE_ADDRESS' } });
