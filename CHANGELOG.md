@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Embedded with the host's own fetch, the gateway resolves the Odoo address before every request and sends nothing to a private or local network (the pinned lookup only applies to its own fetch).
+
 ## 0.1.0
 
 The first version of the Odoo server, built on the shared server template

@@ -1,7 +1,7 @@
 import { ConfigError, readEnvBoolean, readEnvInteger, readEnvString, type Env } from '../config-env.js';
 import { OdooHttpError, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
-import { pinnedFetch, systemResolve, type ResolveHost } from './network.js';
+import { isPublicAddress, pinnedFetch, systemResolve, type ResolveHost } from './network.js';
 
 export interface OdooClientOptions {
   /** API key of an Odoo user. When omitted, read from ODOO_API_KEY in `credentialEnv`. */
@@ -263,6 +263,8 @@ export class OdooClient implements UpstreamClient {
   private readonly login?: string;
   readonly protocol: OdooProtocol;
   private readonly fetchImpl: typeof fetch;
+  /** Set when the host gave its own fetch for an embedded client: the name is then checked before every request. */
+  private readonly checkHost?: ResolveHost;
   private readonly timeoutMs: number;
   private readonly maxResponseBytes: number;
   private readonly maxAttempts: number;
@@ -294,6 +296,8 @@ export class OdooClient implements UpstreamClient {
     this.protocol = protocol as OdooProtocol;
     this.fetchImpl =
       options.fetchImpl ?? (options.pinToPublicAddresses ? pinnedFetch(options.resolveHost ?? systemResolve) : fetch);
+    // The host's own fetch connects by itself, so the pinned lookup does not apply: the name is checked here instead.
+    if (options.fetchImpl && options.pinToPublicAddresses) this.checkHost = options.resolveHost ?? systemResolve;
     this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'ODOO_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
     this.maxResponseBytes = intOption(
       'maxResponseBytes',
@@ -451,6 +455,7 @@ export class OdooClient implements UpstreamClient {
         const signal = AbortSignal.timeout(this.timeoutMs);
         let response: Response | undefined;
         try {
+          if (this.checkHost) await this.assertPublicHost(new URL(url).hostname);
           response = await this.fetchImpl(url, { ...init, redirect: 'manual', signal });
         } catch (error) {
           delayMs = canRetry && isTransientNetworkError(error) ? this.retryDelay(attempt, undefined, slept) : undefined;
@@ -501,6 +506,18 @@ export class OdooClient implements UpstreamClient {
     const backoff = this.retryBaseDelayMs * 2 ** (attempt - 1) + Math.random() * this.retryBaseDelayMs;
     const delay = Math.max(backoff, retryAfterMs ?? 0);
     return slept + delay > this.retryBudgetMs ? undefined : delay;
+  }
+
+  private async assertPublicHost(hostname: string): Promise<void> {
+    let addresses: readonly string[];
+    try {
+      addresses = await this.checkHost!(hostname);
+    } catch {
+      throw new Error('The Odoo address could not be resolved.', { cause: { code: 'ENOTFOUND' } });
+    }
+    if (addresses.length === 0 || !addresses.every(isPublicAddress)) {
+      throw new Error('Refused private address.', { cause: { code: 'ERR_ODOO_PRIVATE_ADDRESS' } });
+    }
   }
 
   // Our own words only: the address is configuration and is not quoted.
