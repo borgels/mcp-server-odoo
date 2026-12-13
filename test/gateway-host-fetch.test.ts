@@ -6,13 +6,15 @@ import { BASE } from './helpers.js';
 
 const KEY = ['host-fetch', 'test-key', '0123'].join('-');
 
-function gateway(addresses: readonly string[] | Error) {
+function gateway(addresses: readonly string[] | Error | 'hang', timeoutMs?: number) {
   const seen: string[] = [];
   const gw = createOdooGateway({
     apiKey: KEY,
     baseUrl: BASE,
     maxAttempts: 1,
+    ...(timeoutMs ? { timeoutMs } : {}),
     resolveHost: async () => {
+      if (addresses === 'hang') return new Promise<readonly string[]>(() => {});
       if (addresses instanceof Error) throw addresses;
       return addresses;
     },
@@ -43,5 +45,13 @@ describe('the host fetch', () => {
     const { seen, run } = gateway(['93.184.216.34']);
     expect((await run()).isError).toBeUndefined();
     expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it('gives up on a lookup that hangs when the attempt times out', async () => {
+    const { seen, run } = gateway('hang', 50);
+    const result = await run();
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toMatch(/timed out/);
+    expect(seen).toEqual([]);
   });
 });
