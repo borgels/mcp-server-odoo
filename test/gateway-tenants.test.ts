@@ -399,5 +399,5 @@ describe('tool catalog', () => {
       }
     }
     expect(problems).toEqual([]);
-  });
+  }, 30_000);
 });

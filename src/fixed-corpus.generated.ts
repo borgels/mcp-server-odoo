@@ -554,6 +554,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Records to skip, for the next page.",
   "Refuse a colleague's time-off request. Never your own.",
   "Refuse time off (Odoo)",
+  "Refused private address.",
   "Refused the time off.",
   "Refused: the Odoo address points to a private or local network address.",
   "Refused: the key may not act as another user in the system; nothing was changed.",
