@@ -1,43 +1,62 @@
-# mcp-server-example
+# mcp-server-odoo
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for the Example API. It lets an MCP client (Claude or any other MCP-capable assistant) read data from the Example API and, when enabled, write to it.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for [Odoo](https://www.odoo.com): sales, invoicing and accounting, purchase, inventory, CRM, projects and timesheets, employees, time off and expenses, plus careful generic access to any Odoo model. It lets an MCP client (Claude or any other MCP-capable assistant) do everyday work in Odoo: find what is open, draft and confirm, post and register, log and approve, with the rights of the Odoo user behind the API key.
 
-> This is an independent, unofficial project. It is not developed, endorsed or supported by &lt;Vendor&gt;.
+> This is an independent, unofficial project. It is not developed, endorsed or supported by Odoo S.A. "Odoo" is a trademark of Odoo S.A.
 
+- Works with Odoo Online, Odoo.sh and your own server, Odoo 17 to 20. Odoo 19 and later are reached through the JSON-2 API; Odoo 17 and 18 through the older JSON-RPC API (set `ODOO_DATABASE` and `ODOO_LOGIN`).
+- Odoo's own access rights always apply: the API key acts as its user, and the server can do nothing that user cannot do in Odoo.
 - Read-only by default; writes are opt-in per instance.
-- One set of upstream credentials per server instance; the server does no per-user authorization itself (see [Security model](#security-model)).
+- A few things are never done, whatever the user may do in Odoo: bank details, the chart of accounts, journals and taxes, users, groups, rights and settings are never changed, keys and passwords are never read, nothing posted or sent is ever deleted, and no tool chooses who receives money (see [Fixed limits](#fixed-limits)).
 - Two transports: stdio for local clients, stateless streamable HTTP for containers and gateways.
 - Embeddable: the `./gateway` export exposes the same tools, validation, policy and audit to a host application.
 
-<!-- template:start -->
-## Using this template
-
-This repository is a GitHub template for TypeScript MCP servers: a minimal working server for a fictional upstream API (two read tools, one of them with a fixed answer form, and one write tool) with hardened transports, client, policy, audit, tests and release workflows. After creating a repository from it, run `node scripts/rename.mjs <name> [PREFIX]` and follow [docs/NEW-SERVER.md](docs/NEW-SERVER.md). The rename removes this section; the checklist stays. Nothing is published from the template repository, or from a generated repository before the rename.
-<!-- template:end -->
-
 ## Tools
 
-| Tool | Purpose |
-|---|---|
-| `example_get_item` | Fetch one item by id. |
-| `example_get_invoice` | Fetch one invoice by id, in a fixed form (dates ISO 8601, total as a decimal string with the currency). |
-| `example_create_item` *(write)* | Create an item. |
-| `example_create_items` *(write, batch)* | Create up to 200 items in one call, one request per row. |
-| `example_set_item_prices` *(write, batch)* | Set the price of up to 200 items in one call, through the API's batch endpoint. |
+Every tool is prefixed `odoo_` over MCP. Reads return fixed, documented shapes (amounts as decimal strings, dates ISO 8601, links as `{ id, name }`); the summaries add up in exact decimal arithmetic.
+
+| Area | Read | Change *(write)* |
+|---|---|---|
+| Connection | `check_connection` (who the key is, company, Odoo version), `find_users` | |
+| Contacts | `find_partners`, `get_partner` | `create_partner`, `update_partner` (never bank details) |
+| Sales | `list_sale_orders`, `get_sale_order`, `sales_summary` (order intake by month, customer or salesperson), `invoice_summary` (invoiced revenue or spend by month, partner, salesperson, product or category) | `create_quotation`, `add_sale_order_lines`, `update_quotation`, `confirm_sale_order`, `cancel_sale_order`, `invoice_sale_orders`, `delete_draft_quotation` |
+| Invoicing | `list_invoices`, `get_invoice`, `receivables`, `payables` (aged, per partner), `list_taxes`, `list_payment_journals` | `create_invoice` (customer invoice, credit note, vendor bill or refund, as a draft), `add_invoice_lines`, `update_draft_invoice`, `post_invoices`, `credit_invoice` (draft credit note with Odoo's button), `register_payment`, `delete_draft_invoice` |
+| Purchase | `list_purchase_orders`, `get_purchase_order` | `create_rfq`, `add_purchase_lines`, `confirm_purchase_order`, `cancel_purchase_order`, `bill_purchase_order`, `delete_draft_purchase_order` |
+| Inventory | `find_products`, `stock_on_hand`, `list_transfers`, `get_transfer` | `create_product`, `update_product`, `set_transfer_quantities`, `validate_transfer`, `cancel_transfer` |
+| CRM | `list_leads`, `get_lead`, `pipeline_summary`, `list_crm_stages` | `create_lead`, `update_lead`, `mark_lead_won`, `mark_lead_lost` |
+| Projects | `list_projects`, `list_tasks`, `get_task`, `list_task_stages`, `list_timesheets`, `hours_summary` | `create_task`, `update_task`, `log_timesheet`, `log_timesheets` *(batch, up to 100)*, `update_timesheet`, `delete_timesheet` |
+| Employees | `list_employees` (public work details only), `list_departments`, `list_my_time_off`, `list_time_off` (without the type of leave), `list_leave_types`, `my_time_off_balance`, `list_expenses`, `list_expense_categories` | `request_time_off`, `withdraw_my_time_off`, `approve_time_off`, `refuse_time_off` (never one's own), `create_my_expense`, `delete_my_draft_expense` |
+| Activities | `list_my_activities` | `schedule_activity`, `mark_activity_done`, `log_note` (an internal note, never a message to customers) |
+| Any model | `list_models`, `describe_model`, `search_records`, `count_records`, `read_records` | `create_record`, `update_records`, `archive_records`, `delete_records` |
+
+The generic tools reach any model the user can see, with an Odoo domain as the filter, so a host that grants tools per role marks the generic reads `broad`. They are checked against the same fixed limits as everything else.
+
+### Fixed limits
+
+These hold for every tool, also the generic ones, and cannot be turned off:
+
+- **Never read:** API keys, passwords, two-factor secrets and their setup, tokens, system parameters, technical models (`ir.*`, but for the list of models and fields), mail, payment and sign-in provider settings, uploaded certificates and their keys, the private employee record (colleagues are read from the public one), any field whose name says it holds a secret, token, key or PIN, and on users anything but the plain fields (`src/odoo/guard.ts`). Also not as a search filter or a sort order, and not through a linked model: a dotted filter is followed through Odoo's description of the fields, and one that reaches such a model or field is refused.
+- **Never changed:** bank accounts (`res.partner.bank`, and any bank, IBAN or account-number field on any record), the chart of accounts, journals, taxes, fiscal positions, currencies, users, groups, access rules, companies, settings and anything under `ir.*`, payments and reconciliation records directly, payroll and contracts, the settings of leave approval and accrual, and mail, activities and followers directly. A workflow state is never written as a field: a record moves on only through Odoo's own buttons (`action_confirm`, `action_post` and so on), which run Odoo's own checks. The generic create, update and archive change only reviewed business records (contacts, products, leads, projects, tasks, orders and the records of common apps such as fleet, maintenance, helpdesk, repairs, manufacturing, events and recruitment) and the company's own models (`x_...`); on any other model they set only the company's own fields (`x_...`, from Odoo Studio). A record's visibility, collaborators and company are never set. They take plain values only (text, numbers, dates, a link by id, a list of ids for a many2many field): no line commands, no lines, no read-only or related fields, no field Odoo does not have and no link to a bank account or a group, checked against Odoo's own description of the model before anything is written.
+- **Deleted only while it has had no effect:** a quotation or request for quotation still in draft, an invoice or bill in draft that was never posted or sent, a draft transfer or expense, an own leave request not yet approved, an unvalidated timesheet line. Odoo's state is read right before the deletion, and a record that has history in its chatter (a mail sent from it, a message or note someone wrote, a completed activity, or a tracked change such as its state) is kept even if it is a draft again. Anything about mail, activities, followers and notes is changed only through the tools for activities and notes, which send no mail to anyone outside the company (a note reaches internal followers as each has chosen in Odoo, as Odoo's own Log note button does). Anything else is archived instead.
+- **No tool chooses who receives money.** `register_payment` records a payment against posted invoices for their own partner, in a bank or cash journal; it never takes a bank account, and an invoice is created without one (Odoo uses the company's own).
+- **Leave stays private.** Other people's time off is listed without its type (it can be health data), a manager never approves or refuses their own request, and colleagues are read from Odoo's public employee records only.
 
 ## Quick start
 
-Requires Node.js 22 or later and an API key for the Example API.
+Requires Node.js 22 or later and an Odoo API key.
+
+1. In Odoo, open your profile (*My Profile* → *Account Security*) and create an API key. From Odoo 18 a key must have an expiry date; create a new one before it runs out.
+2. On Odoo Online the external API needs the *Custom* plan. Odoo.sh and your own server have it on every edition.
 
 ```bash
-npx <npm-package>
+npx mcp-server-odoo
 ```
 
 Or build from source:
 
 ```bash
-git clone https://github.com/borgels/mcp-server-example.git
-cd mcp-server-example
+git clone https://github.com/borgels/mcp-server-odoo.git
+cd mcp-server-odoo
 npm ci
 npm run build
 ```
@@ -45,9 +64,9 @@ npm run build
 Claude Code:
 
 ```bash
-claude mcp add example \
-  --env EXAMPLE_API_KEY=<key> --env EXAMPLE_BASE_URL=<base url> \
-  -- npx -y <npm-package>
+claude mcp add odoo \
+  --env ODOO_API_KEY=<key> --env ODOO_BASE_URL=https://<your-company>.odoo.com \
+  -- npx -y mcp-server-odoo
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -55,35 +74,37 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 ```json
 {
   "mcpServers": {
-    "example": {
+    "odoo": {
       "command": "npx",
-      "args": ["-y", "<npm-package>"],
+      "args": ["-y", "mcp-server-odoo"],
       "env": {
-        "EXAMPLE_API_KEY": "<key>",
-        "EXAMPLE_BASE_URL": "<base url>"
+        "ODOO_API_KEY": "<key>",
+        "ODOO_BASE_URL": "https://<your-company>.odoo.com"
       }
     }
   }
 }
 ```
 
+For Odoo 17 or 18, add `ODOO_DATABASE` (the database name) and `ODOO_LOGIN` (the login of the key's user).
+
 ### Docker and HTTP
 
-Images are published to `ghcr.io/borgels/mcp-server-example`: `latest` and the commit SHA from `main`, and `vX.Y.Z` for release tags. The container serves streamable HTTP at `/mcp` on port 3000, plus an unauthenticated `GET /healthz`.
+Images are published to `ghcr.io/borgels/mcp-server-odoo`: `latest` and the commit SHA from `main`, and `vX.Y.Z` for release tags. The container serves streamable HTTP at `/mcp` on port 3000, plus an unauthenticated `GET /healthz`.
 
 ```bash
 TOKEN=$(openssl rand -hex 32); echo "$TOKEN"
-docker run -d --name example-mcp -p 127.0.0.1:3000:3000 \
-  -e EXAMPLE_API_KEY=<key> \
-  -e EXAMPLE_BASE_URL=<base url> \
+docker run -d --name odoo-mcp -p 127.0.0.1:3000:3000 \
+  -e ODOO_API_KEY=<key> \
+  -e ODOO_BASE_URL=https://<your-company>.odoo.com \
   -e MCP_HTTP_TOKEN="$TOKEN" \
-  ghcr.io/borgels/mcp-server-example:latest
+  ghcr.io/borgels/mcp-server-odoo:latest
 
-claude mcp add --transport http example http://127.0.0.1:3000/mcp \
+claude mcp add --transport http odoo http://127.0.0.1:3000/mcp \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-To keep an audit log in the container, mount a writable directory and point `EXAMPLE_AUDIT_LOG` into it (e.g. `-v example-audit:/audit -e EXAMPLE_AUDIT_LOG=/audit/audit.jsonl`); the image runs as the `node` user and `/app` is not writable.
+To keep an audit log in the container, mount a writable directory and point `ODOO_AUDIT_LOG` into it (e.g. `-v odoo-audit:/audit -e ODOO_AUDIT_LOG=/audit/audit.jsonl`); the image runs as the `node` user and `/app` is not writable.
 
 Clients send `Authorization: Bearer <MCP_HTTP_TOKEN>`. The server will not start on a non-loopback address without a token of at least 32 characters. It does not terminate TLS; run it behind a reverse proxy or gateway that does.
 
@@ -91,24 +112,28 @@ Clients send `Authorization: Bearer <MCP_HTTP_TOKEN>`. The server will not start
 
 Configuration is read from the environment (see `.env.example`). Invalid numbers, booleans, URLs and unknown tool names stop the server at startup. Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
 
-### Upstream API
+### Odoo
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXAMPLE_API_KEY` | – | **Required.** API key. |
-| `EXAMPLE_BASE_URL` | – | **Required.** Base URL of the API. Must be `https` (loopback `http` is allowed for local mocks). |
-| `EXAMPLE_ALLOW_CUSTOM_BASE_URL` | `false` | Allow a base URL outside the hosts the server expects, when such a list is configured. |
-| `EXAMPLE_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
-| `EXAMPLE_MAX_CONCURRENCY` | `4` | Maximum concurrent upstream requests. |
-| `EXAMPLE_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
+| `ODOO_API_KEY` | – | **Required.** The API key of the Odoo user the server acts as. |
+| `ODOO_BASE_URL` | – | **Required.** Your Odoo address: `https://<your-company>.odoo.com` on Odoo Online, your Odoo.sh address, or your own server. Must be `https` (loopback `http` is allowed for local mocks). |
+| `ODOO_DATABASE` | – | The database name. Needed for JSON-RPC (Odoo 17 and 18), and on a server with more than one database. |
+| `ODOO_LOGIN` | – | The login of the key's user. Needed for JSON-RPC (Odoo 17 and 18). |
+| `ODOO_PROTOCOL` | `auto` | `json2` (Odoo 19 and later), `jsonrpc` (Odoo 17 and 18) or `auto`: JSON-2 first, and JSON-RPC when the server has no JSON-2 and `ODOO_DATABASE` and `ODOO_LOGIN` are set. |
+| `ODOO_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
+| `ODOO_MAX_CONCURRENCY` | `1` | Maximum concurrent requests to Odoo. Odoo Online's acceptable use policy asks for about one call at a time; raise it only for your own server. |
+| `ODOO_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
+
+Reads are retried on a timeout, 429 or 5xx; a change is never retried, because Odoo may have carried it out.
 
 ### Access control
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXAMPLE_ENABLE_WRITES` | `false` | Enable the write tools. |
-| `EXAMPLE_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `example_` prefix. |
-| `EXAMPLE_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids in clear text, free text hashed, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
+| `ODOO_ENABLE_WRITES` | `false` | Enable the write tools. |
+| `ODOO_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `odoo_` prefix. |
+| `ODOO_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids in clear text, free text hashed, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
 
 ### HTTP transport
 
@@ -129,21 +154,21 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 A host application can run the tools in-process instead of over MCP:
 
 ```ts
-import { createExampleGateway, exampleToolCatalog } from '<npm-package>/gateway';
+import { createOdooGateway, odooToolCatalog } from 'mcp-server-odoo/gateway';
 
-const gateway = createExampleGateway({ apiKey: tenant.apiKey, baseUrl: tenant.baseUrl });
-const result = await gateway.callTool('get_item', { itemId: 'i1' }, { caller: 'user@example.test' });
+const gateway = createOdooGateway({ apiKey: person.odooKey, baseUrl: 'https://<company>.odoo.com', policy: { enableWrites: true } });
+const result = await gateway.callTool('receivables', { overdueOnly: true }, { caller: 'person-1' });
 ```
 
-- **Explicit credentials.** `apiKey` and `baseUrl` are required; a missing value throws when the gateway is created. A gateway never reads `EXAMPLE_API_KEY` or `EXAMPLE_BASE_URL` from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
+- **Explicit credentials.** `apiKey` and `baseUrl` are required (`database` and `login` are optional, for JSON-RPC); the address is normalised and checked with `normalizeOdooBaseUrl` (https only, no credentials, query or fragment), and every request goes only to the public addresses the name resolves to, never to a private or loopback one; a missing value throws when the gateway is created. A gateway never reads `ODOO_API_KEY` or `ODOO_BASE_URL` from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
 - **Several tenants in one process.** Create one gateway per set of credentials. Each instance redacts error text, tool results and audit records with its own key only; no secret is kept in a process-wide registry, and a dropped instance releases its key.
-- **Instance policy from the host.** Pass `policy` to `createExampleGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `EXAMPLE_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `EXAMPLE_ENABLE_WRITES`, `EXAMPLE_DISABLED_TOOLS`, `EXAMPLE_AUDIT_LOG` or `EXAMPLE_ALLOW_CUSTOM_BASE_URL`, so tenants in one process can have different settings. Without `policy` the instance uses the environment, like the MCP server. Each call runs in a scope of its own, so a call made from inside another instance's call never inherits its policy, sink or redactor, and every audit record is redacted as a whole with the instance's own key before the sink sees it. The limits (`EXAMPLE_TIMEOUT_MS`, ...) are still read from the environment and apply to every gateway in the process. Per-user and per-tenant authorization is the host's job.
+- **Instance policy from the host.** Pass `policy` to `createOdooGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `ODOO_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `ODOO_ENABLE_WRITES`, `ODOO_DISABLED_TOOLS`, `ODOO_AUDIT_LOG` or `ODOO_ALLOW_CUSTOM_BASE_URL`, so tenants in one process can have different settings. Without `policy` the instance uses the environment, like the MCP server. Each call runs in a scope of its own, so a call made from inside another instance's call never inherits its policy, sink or redactor, and every audit record is redacted as a whole with the instance's own key before the sink sees it. The limits (`ODOO_TIMEOUT_MS`, ...) are still read from the environment and apply to every gateway in the process. Per-user and per-tenant authorization is the host's job.
 - **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON, as the MCP specification recommends (many clients read only the text). The JSON is built from the redacted result, so it holds exactly `structuredContent`. An error result has only its text (a batch in which every row failed also keeps its outcome per row in `structuredContent`), and, when the upstream API answered with an HTTP error, `failure: { httpStatus, requestId? }`: the status, and the vendor's request id from a response header (`REQUEST_ID_HEADERS` in `src/errors.ts`) only when it is a hex id of 8 to 64 characters (one run of hex digits, or groups of four or more joined by single hyphens, as in a UUID) and does not hold the shape of a personal number. A host can count failures from it without reading their text. Never the response body, the vendor's error code or message.
 - **Answers in a fixed form.** A tool that declares an output form (`outputSchema` in the catalog and on `gateway.tools`, JSON Schema with an object root) returns its data as `structuredContent` in exactly that form: amounts as decimal strings with exactly two decimals and an ISO 4217 currency code (or integers in minor units, named so, also for a currency with 0 or 3 decimals), dates as ISO 8601, a value the vendor did not give as `null`. A host can list the form to its clients and check each answer against it. Over MCP the server checks the answer itself before it sends `structuredContent`; one that does not fit is never refused, it goes on as text only behind a note that the call succeeded, marked as an error for the protocol only (a client with the form refuses a successful answer without `structuredContent`). A tool without a form passes the vendor's data on as before.
-- **Act as a person.** A host that has verified the person a call is made for passes `actAs: { email, name? }` in the call context (`src/act-as.ts`). A handler reads it with `currentActAs()` and makes the call's changes as the person's own user in the system, found by that email (a header or a user field, as the vendor documents it). When the person has no single active user there, or the key may not act for others, the handler throws `ActAsRefusedError` and the result is an error with `actAsRefused` (`no_user`, `not_permitted`) and a fixed text: a change is never made as the key's own user instead. A malformed `actAs` refuses the call (`invalid`) before anything is sent. Whether a read also goes as the person is decided per server and written in its README. The server adds the email to no audit record, text or field of its own; data the system returns is passed on as it is. Only an absent `actAs` means no person (`null` is refused). Without `actAs` every call runs as the key's own user. The example API has no users, so the example tools only carry the context; see a server with users (for example Zammad's `From` header) for a full implementation.
+- **Act as a person.** A host that has verified the person a call is made for passes `actAs: { email, name? }` in the call context (`src/act-as.ts`). An Odoo API key always acts as its own user, so the server cannot switch to another user: with `actAs`, every call first checks that the key's user is that person (the user's login or email, compared without regard to case), and otherwise refuses with `actAsRefused: 'not_permitted'` and a fixed text before anything is read or changed. A host that gives each person their own key therefore gets every change made as that person in Odoo, with Odoo's own rights and history. A malformed `actAs` refuses the call (`invalid`) before anything is sent; only an absent `actAs` means no person (`null` is refused). The server adds the email to no audit record, text or field of its own. Tools about "my" records (`list_my_time_off`, `create_my_expense`, `list_my_activities` and the like) use the key's user.
 - **Changes in batch.** A batch tool changes many independent rows in one call (`src/batch.ts`): its input is `items`, 1 to 200 rows (`MAX_BATCH_ITEMS`; a tool may set a lower limit for its API, never a higher one). Every row is checked before anything is sent (its schema, then the tool's own check, such as two rows for the same record); one bad row and nothing is sent, and the error names the row (`items[3].price`). Where the API has a batch endpoint the rows go through it, split into the vendor's own chunk size; otherwise each row is its own request, at most 4 at a time (`BATCH_CONCURRENCY`). After a 401, 403 or 429 the rows not yet sent are not sent. The answer's `structuredContent` has `total`, `ok`, `failed`, `unknown` and `items`, one outcome per row by its `index`: `ok`, `failed` (certainly not carried out, with the reason: never sent, or its write request itself was refused with a 4xx other than 408) or `unknown` (a timeout, a 3xx, a 408 or a 5xx on the write, or any error from a request after the write: it may have been carried out, so check it before repeating it). A server marks the one request that writes a row with `rowWrite`; an error from any other request leaves the row `unknown`. The person to act as is resolved once, before the rows are sent. A result withheld by the key check says that the rows may have been carried out. The text says first what happened to the rows; it says that the call changed nothing only when every row failed, and only then is the result an error. The catalog marks a batch tool with `batch: { itemsField: 'items', maxItems, itemLogFields }`: `itemLogFields` names the fields of a row a host may log (ids, numbers, amounts; never free text), so a host can write one log line per row before it calls the tool and one outcome per row after it. For the host's permission check a batch is one call to one tool.
-- **Tool catalog.** `exampleToolCatalog` is a frozen list of every tool: `name` (without the `example_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `outputSchema` (JSON Schema, only on a tool with a fixed answer form), `batch` (only on a batch tool, see above), `functions` (the business functions it carries out, see below), `broad` (true when a tool can read more than its name says, so a host gives it only to roles that may read everything) and `upstream`, the API requests the tool may make (`access`, `method` and path template). It is generated from the same tool table as the MCP server, so it cannot drift from the registered tools. `exampleGatewayTools` holds the same definitions without `upstream` and `broad`; `gateway.tools` lists those enabled on the instance.
-- **Business functions.** Every tool says which business functions it carries out against the vendor's API: `functions` on the tool definition, in the catalog and on `gateway.tools`, with ids from the shared, versioned list in `src/functions.ts` (`supplier.create`, `supplier.bank_details`, `payment.approve`, `payment.execute`, `payment.refund`, `payment.register`, `ledger.post`, `invoice.issue`, `credit_note.issue`, `payroll.change`, `user.create`, `user.assign_role`, `user.grant_admin`). A host uses them to warn about segregation of duties, for example that one person can both create a supplier and pay it. A read tool has `functions: []`. A write tool that carries out none of them also has `[]`, with a comment saying so (all the example tools do). A tool that does two names both: one that creates a supplier together with its bank details has `['supplier.create', 'supplier.bank_details']`, and one that sends an invoice and posts it has `['invoice.issue', 'ledger.post']`. An id never changes meaning: a changed function gets a new id and the old one is marked `deprecated`; the list only grows, and each change raises `FUNCTIONS_VERSION`. `exampleServerInfo` says which version of the list the tools are labelled against (`functionsVersion`) and, when it is known, the vendor's API version (`vendorApi`, null for the Example API), so a host can see when either changes. The conformance test runs `functionLabelProblems` on the catalog: a tool without `functions`, an unknown or deprecated id, or a function on a read tool fails it.
+- **Tool catalog.** `odooToolCatalog` is a frozen list of every tool: `name` (without the `odoo_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `outputSchema` (JSON Schema, only on a tool with a fixed answer form), `batch` (only on a batch tool, see above), `functions` (the business functions it carries out, see below), `broad` (true when a tool can read more than its name says, so a host gives it only to roles that may read everything) and `upstream`, the API requests the tool may make (`access`, `method` and path template). It is generated from the same tool table as the MCP server, so it cannot drift from the registered tools. `odooGatewayTools` holds the same definitions without `upstream` and `broad`; `gateway.tools` lists those enabled on the instance.
+- **Business functions.** Every tool says which business functions it carries out against the vendor's API: `functions` on the tool definition, in the catalog and on `gateway.tools`, with ids from the shared, versioned list in `src/functions.ts` (`supplier.create`, `supplier.bank_details`, `payment.approve`, `payment.execute`, `payment.refund`, `payment.register`, `ledger.post`, `invoice.issue`, `credit_note.issue`, `payroll.change`, `user.create`, `user.assign_role`, `user.grant_admin`). A host uses them to warn about segregation of duties, for example that one person can both create a supplier and pay it. A read tool has `functions: []`. A write tool that carries out none of them also has `[]`, with a comment saying so. In this server `create_partner` and `create_record` carry `supplier.create` (a contact can be paid as a supplier), `post_invoices` carries `ledger.post`, `invoice.issue` and `credit_note.issue`, and `register_payment` carries `payment.register`. A tool that does two names both: one that creates a supplier together with its bank details has `['supplier.create', 'supplier.bank_details']`, and one that sends an invoice and posts it has `['invoice.issue', 'ledger.post']`. An id never changes meaning: a changed function gets a new id and the old one is marked `deprecated`; the list only grows, and each change raises `FUNCTIONS_VERSION`. `odooServerInfo` says which version of the list the tools are labelled against (`functionsVersion`) and, when it is known, the vendor's API version (`vendorApi`: `json-2`), so a host can see when either changes. The conformance test runs `functionLabelProblems` on the catalog: a tool without `functions`, an unknown or deprecated id, or a function on a read tool fails it.
 
 ## Threat model
 
@@ -208,13 +233,13 @@ on as the API returned them.
 
 ## Security model
 
-- **One shared identity.** Every caller acts with the rights of the configured API key. Give it the least rights that work and rotate it regularly.
+- **One identity per key.** Every caller acts with the rights of the Odoo user behind the configured API key, and Odoo's own access rights and record rules apply. Give that user the least rights that work. Keys expire (from Odoo 18 at most three months for an ordinary user), so plan to replace them.
 - **Per-user authorization belongs in front of the server.** The server checks a single bearer token and does not know the end user. For multi-user use, run it behind an identity-aware gateway that decides which users may call which tools, holds the bearer token, and is the only network path to the server. Hosts can also embed the tools through the `./gateway` module export and pass the caller identity into the audit log.
 - **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees everything the API key can see. To separate data, run several instances with different keys.
-- **Writes are off by default.** Write tools are annotated as destructive so clients can ask for confirmation. Read-only tools get a client that refuses non-GET requests. When `EXAMPLE_AUDIT_LOG` is set, a write tool does not run unless its start record is written; without it there is no audit record.
+- **Writes are off by default.** Write tools are annotated as destructive so clients can ask for confirmation. Read-only tools get a client that refuses every Odoo method that is not a read (`search_read`, `read`, `search_count`, `fields_get` and the like). When `ODOO_AUDIT_LOG` is set, a write tool does not run unless its start record is written; without it there is no audit record.
 - **No answers are kept.** What the API answers is passed on to the caller and never stored or cached, not even briefly in memory: every call asks the API again. Rate limits are handled by retrying within a budget, not by reusing an earlier answer. The conformance test (`test/conformance.test.ts`) flags a cache in `src/`.
 - **Upstream content is untrusted input.** Data returned by the API may be written by anyone with access to it. Tool results label it as data; clients that combine this server with other tools should treat it accordingly.
-- **The API key stays on the API origin.** Redirects are never followed, the base URL must use `https`, and error messages and audit records are redacted (by each instance, with that instance's key) and size-capped. See the threat model above for what is and is not guaranteed.
+- **The API key stays on the Odoo origin.** Redirects are never followed, the base URL must use `https`, the gateway connects only to public addresses, and error messages and audit records are redacted (by each instance, with that instance's key) and size-capped. See the threat model above for what is and is not guaranteed.
 - **The HTTP transport fails closed.** It refuses to start on a non-loopback address or with any origin allowed unless a token is set, compares tokens in constant time, throttles failed authentication per client address, checks `Origin` and `Host` (DNS rebinding), and caps request bodies.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
@@ -235,8 +260,8 @@ Project layout:
 
 | Path | Contents |
 |---|---|
-| `src/tools/example.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
-| `src/example/` | Upstream client, API calls, policy, audit, tool annotations. |
+| `src/tools/odoo.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
+| `src/odoo/` | Upstream client, API calls, policy, audit, tool annotations. |
 | `src/transports/` | stdio and HTTP entry points; HTTP auth, origin and host checks. |
 | `src/gateway.ts` | Embeddable entry point (`./gateway` export). |
 | `src/config-env.ts` | Validated environment readers. |
@@ -247,7 +272,7 @@ Project layout:
 2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. Every version gets its tag, also one that is only used embedded, so each published or vendored package can be traced to its commit.
 3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing (no stored token; npm adds provenance when the repository is public), then publishes `server.json` to the MCP Registry. Versions already on npm or in the registry are skipped, so a failed run can be re-run. Pre-release tags (`vX.Y.Z-rc.1`) go to the npm dist-tag `next` and not to the registry. `publish.yml` pushes the `vX.Y.Z` image.
 
-The first version of a new package is published by hand; see the header of `.github/workflows/release.yml` (and [docs/NEW-SERVER.md](docs/NEW-SERVER.md)).
+The first version of a new package is published by hand; see the header of `.github/workflows/release.yml`.
 
 ## License
 

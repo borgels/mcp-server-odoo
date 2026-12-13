@@ -4,12 +4,14 @@
 // each of its forms, is still removed, and audit records still have every piece of it redacted.
 import { describe, expect, it } from 'vitest';
 import { FRAGMENT_LENGTH, redactDeep, SecretRedactor } from '../src/errors.js';
-import { createExampleGateway } from '../src/gateway.js';
+import { createOdooGateway } from '../src/gateway.js';
 import { BASE } from './helpers.js';
 
 /** Vendor-like keys that our own texts share nothing with. The second has a quote, a backslash and a slash. */
-const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU';
-const OTHER_KEY = 'Hd3Lc8yRn4TbWm9Kv2Xp7qZUeQ1sGf6J';
+// A made-up key, built from two halves so that secret scanners do not take it for a real one.
+const KEY = ['Zq7pX2vK9mWb4TnR', '8yLc3HdJ6fGs1QeU'].join('');
+// A made-up key, built from two halves so that secret scanners do not take it for a real one.
+const OTHER_KEY = ['Hd3Lc8yRn4TbWm9K', 'v2Xp7qZUeQ1sGf6J'].join('');
 const ODD_KEY = 'Zq7"pX2\\vK9/mWb4+TnR8=yLc3';
 const MARKER = '‹redacted›';
 
@@ -17,7 +19,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 function gatewayFor(apiKey: string, body: unknown, records?: unknown[]) {
-  return createExampleGateway({
+  return createOdooGateway({
     apiKey,
     baseUrl: BASE,
     maxAttempts: 1,
@@ -41,10 +43,10 @@ describe('an answer that holds a piece of the key', () => {
       [KEY.slice(3, 9)]: KEY.slice(10, 16),
       lines: pieces(KEY),
     };
-    const result = await gatewayFor(KEY, body).callTool('get_item', { itemId: 'i1' });
+    const result = await gatewayFor(KEY, body).callTool('read_records', { model: 'res.partner', ids: [1] });
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toEqual(body);
-    expect(result.content[0]?.text.endsWith(JSON.stringify(body))).toBe(true);
+    expect(result.structuredContent).toEqual({ records: body, missingIds: ['1'] });
+    expect(result.content[0]?.text).toContain(JSON.stringify(body));
     expect(JSON.stringify(result)).not.toContain(MARKER);
   });
 
@@ -54,17 +56,17 @@ describe('an answer that holds a piece of the key', () => {
     const values = [...alphabet].map(next => `${KEY.slice(0, 5)}${next}`);
     expect(values.filter(value => KEY.includes(value))).toHaveLength(1);
     const body = { id: 'i1', name: values.join(' '), values };
-    const result = await gatewayFor(KEY, body).callTool('get_item', { itemId: 'i1' });
+    const result = await gatewayFor(KEY, body).callTool('read_records', { model: 'res.partner', ids: [1] });
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toEqual(body);
-    expect(result).toEqual(await gatewayFor(OTHER_KEY, body).callTool('get_item', { itemId: 'i1' }));
+    expect(result.structuredContent).toEqual({ records: body, missingIds: ['1'] });
+    expect(result).toEqual(await gatewayFor(OTHER_KEY, body).callTool('read_records', { model: 'res.partner', ids: [1] }));
   });
 
   it('is not changed in an error text either: an unknown tool and an unknown field are named as they came', async () => {
     const piece = KEY.slice(4, 12);
     for (const call of [
-      (gw: ReturnType<typeof gatewayFor>) => gw.callTool(`get_item_${piece}`, {}),
-      (gw: ReturnType<typeof gatewayFor>) => gw.callTool('get_item', { itemId: 'i1', [piece]: 1 }),
+      (gw: ReturnType<typeof gatewayFor>) => gw.callTool(`read_records_${piece}`, {}),
+      (gw: ReturnType<typeof gatewayFor>) => gw.callTool('read_records', { model: 'res.partner', ids: [1], [piece]: 1 }),
     ]) {
       const result = await call(gatewayFor(KEY, {}));
       expect(result.isError).toBe(true);
@@ -81,16 +83,16 @@ describe('the whole key', () => {
       const escaped = JSON.stringify(key).slice(1, -1);
       const body = {
         raw: `before ${key} after`,
-        url: `https://shop.example/?k=${encoded}`,
+        url: `https://shop.odoo/?k=${encoded}`,
         json: JSON.stringify({ k: key }),
         [key]: 1,
         deeper: [{ value: key }],
       };
-      const result = await gatewayFor(key, body).callTool('get_item', { itemId: 'i1' });
+      const result = await gatewayFor(key, body).callTool('read_records', { model: 'res.partner', ids: [1] });
       expect(result.isError).toBeUndefined();
-      expect(result.structuredContent).toEqual({
+      expect((result.structuredContent as { records: unknown }).records).toEqual({
         raw: `before ${MARKER} after`,
-        url: `https://shop.example/?k=${MARKER}`,
+        url: `https://shop.odoo/?k=${MARKER}`,
         json: `{"k":"${MARKER}"}`,
         [MARKER]: 1,
         deeper: [{ value: MARKER }],
@@ -101,7 +103,7 @@ describe('the whole key', () => {
   });
 
   it('is still removed from an error text', async () => {
-    const result = await gatewayFor(KEY, {}).callTool(`get_item ${KEY}`, {});
+    const result = await gatewayFor(KEY, {}).callTool(`read_records ${KEY}`, {});
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain(MARKER);
     expect(JSON.stringify(result)).not.toContain(KEY);
@@ -113,8 +115,8 @@ describe('audit records', () => {
     const records: unknown[] = [];
     const piece = KEY.slice(4, 12);
     const gw = gatewayFor(KEY, { id: 'i1' }, records);
-    await gw.callTool('get_item', { itemId: 'i1' }, { caller: `person ${piece}`, requestId: 'r1' });
-    await gw.callTool(`get_item_${piece}`, {}, { caller: 'person-1', requestId: 'r2' });
+    await gw.callTool('read_records', { model: 'res.partner', ids: [1] }, { caller: `person ${piece}`, requestId: 'r1' });
+    await gw.callTool(`read_records_${piece}`, {}, { caller: 'person-1', requestId: 'r2' });
     expect(records.length).toBeGreaterThan(2);
     const written = JSON.stringify(records);
     expect(written).toContain(MARKER);
