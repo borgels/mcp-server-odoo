@@ -48,6 +48,8 @@ const NEVER_READ_PREFIXES: readonly string[] = [
   'google',
   'microsoft',
   'mail.mail',
+  // Uploaded certificates and their private keys (e-invoicing, signing).
+  'certificate.',
 ];
 const READABLE_IR_MODELS: ReadonlySet<string> = new Set(['ir.model', 'ir.model.fields']);
 
@@ -197,6 +199,10 @@ const NEVER_WRITE_FIELDS: ReadonlySet<string> = new Set([
   'property_account_position_id',
   'posted_before',
   'is_move_sent',
+  // Who may see a record: a project's visibility and its collaborators, and the company a record belongs to.
+  'privacy_visibility',
+  'collaborator_ids',
+  'company_id',
   'payment_state',
   'access_token',
   'create_uid',
@@ -252,6 +258,62 @@ export function writeRefusal(model: string): string | undefined {
     return `The ${model} model is never changed through this server: users, rights, settings, the chart of accounts, journals, taxes, bank details, payments and payroll are changed in Odoo itself.`;
   }
   return undefined;
+}
+
+/**
+ * The business records the generic create, update and archive change with their ordinary fields: contacts, products,
+ * leads, projects and tasks, orders, and the records of the common apps a company adds (fleet, maintenance, helpdesk,
+ * repairs, manufacturing, events, recruitment, calendar). Reviewed one by one: none of them is a setting, a right or
+ * something that writes through to one. On any other model only the company's own fields (x_..., from Odoo Studio)
+ * are set, and the company's own models (x_...) take any ordinary field. Everything else has its own tool, or is done in
+ * Odoo itself.
+ */
+const GENERIC_WRITE_MODELS: ReadonlySet<string> = new Set([
+  'res.partner',
+  'res.partner.category',
+  'product.template',
+  'product.product',
+  'product.category',
+  'product.tag',
+  'crm.lead',
+  'crm.tag',
+  'project.project',
+  'project.task',
+  'project.tags',
+  'project.milestone',
+  'sale.order',
+  'purchase.order',
+  'account.analytic.account',
+  'calendar.event',
+  'fleet.vehicle',
+  'fleet.vehicle.log.services',
+  'maintenance.request',
+  'maintenance.equipment',
+  'helpdesk.ticket',
+  'repair.order',
+  'mrp.production',
+  'event.event',
+  'event.registration',
+  'hr.applicant',
+  'note.note',
+]);
+
+const CUSTOM = /^x_/;
+
+/**
+ * Why a generic create, update or archive may not change these fields on the model, or undefined. A model of the
+ * company's own (x_...) or a reviewed business record takes ordinary fields; any other model only the company's own
+ * fields (x_...). The fixed lists above apply first.
+ */
+export function genericWriteRefusal(model: string, fields: readonly string[] | 'archive'): string | undefined {
+  const fixed = writeRefusal(model);
+  if (fixed) return fixed;
+  if (CUSTOM.test(model) || GENERIC_WRITE_MODELS.has(model)) return undefined;
+  if (fields === 'archive') {
+    return `Records of ${model} are not archived through this server; that is done in Odoo itself.`;
+  }
+  if (fields.every(field => CUSTOM.test(field))) return undefined;
+  return `On ${model} this server sets only the company's own fields (x_...). Contacts, products, leads, projects, tasks, orders and the company's own models take ordinary fields; the rest is done with the tools for each step or in Odoo itself.`;
 }
 
 export function isWriteFieldRefused(field: string): boolean {

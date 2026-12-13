@@ -71,6 +71,34 @@ describe('generic writes take plain values only', () => {
   });
 });
 
+describe('generic writes only on reviewed records or the company own fields', () => {
+  it('refuses settings and other models before anything is sent, but takes x_ fields and x_ models', async () => {
+    for (const [name, input] of <Array<[string, GatewayJsonObject]>>[
+      ['update_records', { model: 'decimal.precision', ids: [1], values: { digits: 0 } }],
+      ['update_records', { model: 'project.collaborator', ids: [7], values: { limited_access: false } }],
+      ['update_records', { model: 'project.project', ids: [42], values: { privacy_visibility: 'employees' } }],
+      ['update_records', { model: 'res.partner', ids: [42], values: { company_id: 2 } }],
+      ['create_record', { model: 'res.lang', values: { name: 'x' } }],
+      ['archive_records', { model: 'product.pricelist', ids: [1] }],
+    ]) {
+      const { result, requests } = await call(name, input);
+      expect(result.isError, JSON.stringify(input)).toBe(true);
+      expect(requests, JSON.stringify(input)).toEqual([]);
+    }
+    const own = await call('update_records', { model: 'stock.warehouse', ids: [1], values: { x_note: 'Hal 2' } }, {
+      [at('stock.warehouse', 'fields_get')]: { body: { x_note: { type: 'char' } } },
+      [at('stock.warehouse', 'write')]: { body: true },
+    });
+    expect(own.result.isError).toBeUndefined();
+    const custom = await call('create_record', { model: 'x_inspection', values: { x_name: 'Tjek' } }, {
+      [at('x_inspection', 'fields_get')]: { body: { x_name: { type: 'char' } } },
+      [at('x_inspection', 'create')]: { body: [3] },
+      [at('x_inspection', 'read')]: { body: [{ id: 3, display_name: 'Tjek' }] },
+    });
+    expect(custom.result.isError).toBeUndefined();
+  });
+});
+
 describe('secrets are not reached another way', () => {
   it('refuses two-factor setup, sign-in and technical models', async () => {
     for (const model of ['auth_totp.wizard', 'auth.oauth.provider', 'ir.cron', 'google.gmail.mixin', 'res.users.settings']) {
@@ -88,6 +116,7 @@ describe('secrets are not reached another way', () => {
       { model: 'hr.employee', ids: [7], fields: ['name'] },
       { model: 'hr.employee.public', ids: [7], fields: ['pin'] },
       { model: 'res.company', ids: [1], fields: ['attendance_kiosk_url'] },
+      { model: 'certificate.key', ids: [1], fields: ['name'] },
     ]) {
       const { result, requests } = await call('read_records', input);
       expect(result.isError, JSON.stringify(input)).toBe(true);
@@ -159,6 +188,7 @@ describe('history', () => {
     expect(checked.result.isError).toBe(true);
     const domain = checked.requests.find(r => r.path === 'mail.message/search_count')!.body.domain;
     expect(domain).toContainEqual(['message_type', 'in', ['email', 'email_outgoing', 'comment']]);
+    expect(domain).toContainEqual(['mail_activity_type_id', '!=', false]);
   });
 
   it('creates an activity without the mail to the assignee', async () => {
@@ -239,6 +269,18 @@ describe('the summaries and their traps', () => {
     });
   });
 
+  it('gives spend on purchases as a positive amount, refunds subtracted', async () => {
+    const { result } = await call('invoice_summary', { side: 'purchases', from: '2026-01-01', to: '2026-12-31' }, {
+      [at('account.invoice.report', 'search_read')]: {
+        body: [
+          { id: 1, invoice_date: '2026-03-01', price_subtotal: -100, company_currency_id: [1, 'DKK'] },
+          { id: 2, invoice_date: '2026-03-02', price_subtotal: 20, company_currency_id: [1, 'DKK'] },
+        ],
+      },
+    });
+    expect(result.structuredContent).toMatchObject({ total: '80.00', rows: [{ key: '2026-03', untaxed: '80.00' }] });
+  });
+
   it('reads a summary page by page until the end', async () => {
     let page = 0;
     const { result, requests } = await call('sales_summary', { from: '2026-01-01', to: '2026-12-31' }, {
@@ -270,10 +312,13 @@ describe('credit notes', () => {
     const { result, requests } = await call('credit_invoice', { invoiceId: 4, reason: 'Fejl i pris' }, {
       [at('account.move', 'read')]: { body: [{ id: 4, state: 'posted', move_type: 'out_invoice', name: 'INV/2026/0004' }] },
       [at('account.move.reversal', 'create')]: { body: [2] },
-      [at('account.move.reversal', 'refund_moves')]: { body: { res_model: 'account.move', res_id: 4 } },
+      [at('account.move.reversal', 'refund_moves')]: { body: { res_model: 'account.move', res_id: 5 } },
+      [at('account.move', 'write')]: { body: true },
     });
     expect(result.isError).toBeUndefined();
-    expect(requests.map(r => r.path)).toEqual(['account.move/read', 'account.move.reversal/create', 'account.move.reversal/refund_moves', 'account.move/read']);
+    expect(requests.map(r => r.path)).toEqual(['account.move/read', 'account.move.reversal/create', 'account.move.reversal/refund_moves', 'account.move/write', 'account.move/read']);
+    // Never posted by Odoo on its own on a later date.
+    expect(requests[3]!.body).toEqual({ ids: [5], vals: { auto_post: 'no' } });
     expect(requests[1]!.body).toMatchObject({ vals_list: [{ reason: 'Fejl i pris' }], context: { active_model: 'account.move', active_ids: [4] } });
 
     const future = await call('credit_invoice', { invoiceId: 4, reason: 'x', date: '2999-01-01' });

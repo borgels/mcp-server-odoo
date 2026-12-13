@@ -745,7 +745,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: CREATE,
     returnsUpstreamContent: true,
     summary: 'Made a credit note.',
-    upstream: [op('account.move', 'read'), op('account.move.reversal', 'create'), op('account.move.reversal', 'refund_moves')],
+    upstream: [op('account.move', 'read'), op('account.move.reversal', 'create'), op('account.move.reversal', 'refund_moves'), op('account.move', 'write')],
     functions: [],
     handler: (client, input) => creditInvoice(client, input),
   }),

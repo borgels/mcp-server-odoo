@@ -332,6 +332,8 @@ export async function creditInvoice(client: UpstreamClient, input: { invoiceId: 
     }
   }
   if (!ids.length) throw new Error('Odoo did not say which credit note it made; look for it on the invoice in Odoo before trying again.');
+  // Odoo's wizard sets a credit note dated after the user's today to post itself on that day; it stays a draft instead.
+  await client.call('account.move', 'write', { ids, vals: { auto_post: 'no' } });
   const notes = await readIds(client, 'account.move', ids, MOVE_FIELDS);
   return { creditNotes: notes.map(invoiceOf) };
 }
@@ -554,6 +556,8 @@ export async function invoiceSummary(
     'invoice_date asc',
   );
   const field = { partner: 'partner_id', salesperson: 'invoice_user_id', product: 'product_id', category: 'product_categ_id' } as const;
+  // The analysis gives purchases as negative amounts (money out); spend is answered as a positive amount, a refund less.
+  const sign = input.side === 'purchases' ? -1 : 1;
   const groups = new Map<string, { key: string; id: string | null; sum: Sum }>();
   const total = new Sum();
   let currency: string | null = null;
@@ -568,9 +572,10 @@ export async function invoiceSummary(
     }
     const mapKey = `${key}|${id}`;
     const group = groups.get(mapKey) ?? { key, id, sum: new Sum() };
-    group.sum.add(r.price_subtotal);
+    const value = typeof r.price_subtotal === 'number' ? r.price_subtotal * sign : r.price_subtotal;
+    group.sum.add(value);
     groups.set(mapKey, group);
-    total.add(r.price_subtotal);
+    total.add(value);
     currency ??= currencyCode(r.company_currency_id);
   }
   const list = [...groups.values()].map(g => ({ key: g.key, id: g.id, untaxed: g.sum.toString() }));

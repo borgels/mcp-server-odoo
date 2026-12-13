@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import type { UpstreamClient } from './client.js';
-import { domainPaths, domainRefusal, fieldWriteRefusal, orderFields, readFieldRefusal, readRefusal, valuesRefusal, writeRefusal } from './guard.js';
+import { domainPaths, domainRefusal, fieldWriteRefusal, genericWriteRefusal, orderFields, readFieldRefusal, readRefusal, valuesRefusal, writeRefusal } from './guard.js';
 import {
   createdIds,
   currencyCode,
@@ -30,6 +30,12 @@ function refuseRead(model: string, fields: readonly string[] = [], domain: Domai
 
 function refuseWrite(model: string, values?: Record<string, unknown>): void {
   const reason = writeRefusal(model) ?? (values ? valuesRefusal(values) : undefined);
+  if (reason) throw new Error(reason);
+}
+
+/** The generic create, update and archive: the fixed lists, then the reviewed models or the company's own fields. */
+function refuseGenericWrite(model: string, values: Record<string, unknown> | 'archive'): void {
+  const reason = values === 'archive' ? genericWriteRefusal(model, 'archive') : (genericWriteRefusal(model, Object.keys(values)) ?? valuesRefusal(values));
   if (reason) throw new Error(reason);
 }
 
@@ -246,7 +252,7 @@ export async function readRecords(client: UpstreamClient, input: { model: string
 }
 
 export async function createRecord(client: UpstreamClient, input: { model: string; values: Record<string, unknown> }) {
-  refuseWrite(input.model, input.values);
+  refuseGenericWrite(input.model, input.values);
   await refuseFields(client, input.model, input.values);
   const [id] = createdIds(await client.call(input.model, 'create', { vals_list: [input.values] }));
   if (id === undefined) throw new Error('Odoo did not give the id of the new record; it may have been created.');
@@ -259,7 +265,7 @@ export async function createRecord(client: UpstreamClient, input: { model: strin
 }
 
 export async function updateRecords(client: UpstreamClient, input: { model: string; ids: number[]; values: Record<string, unknown> }) {
-  refuseWrite(input.model, input.values);
+  refuseGenericWrite(input.model, input.values);
   await refuseFields(client, input.model, input.values);
   await client.call(input.model, 'write', { ids: input.ids, vals: input.values });
   return { updated: input.ids.map(String) };
@@ -267,7 +273,7 @@ export async function updateRecords(client: UpstreamClient, input: { model: stri
 
 /** Archive (or restore) records of a model that has Odoo's active field. Reversible. */
 export async function archiveRecords(client: UpstreamClient, input: { model: string; ids: number[]; restore?: boolean }) {
-  refuseWrite(input.model);
+  refuseGenericWrite(input.model, 'archive');
   await client.call(input.model, input.restore ? 'action_unarchive' : 'action_archive', { ids: input.ids });
   return { [input.restore ? 'restored' : 'archived']: input.ids.map(String) };
 }
@@ -310,7 +316,8 @@ export async function deleteRecords(client: UpstreamClient, input: { model: stri
 
 /**
  * A draft today may have been sent or confirmed before and set back to draft, or discussed. Odoo keeps that in the
- * chatter: a mail sent from the record, a message or note someone wrote, or a tracked change of a field such as the state.
+ * chatter: a mail sent from the record, a message or note someone wrote, a completed activity, or a tracked change of a
+ * field such as the state.
  * A record with any of them is not deleted. Odoo's own automatic message on creation is a notification, not history.
  */
 export async function refuseWithHistory(client: UpstreamClient, model: string, ids: readonly number[]): Promise<void> {
@@ -319,8 +326,11 @@ export async function refuseWithHistory(client: UpstreamClient, model: string, i
       ['model', '=', model],
       ['res_id', 'in', [...ids]],
       '|',
+      '|',
       ['message_type', 'in', ['email', 'email_outgoing', 'comment']],
       ['tracking_value_ids', '!=', false],
+      // A completed activity is logged as a notification with its activity type.
+      ['mail_activity_type_id', '!=', false],
     ],
   });
   if (typeof count !== 'number') throw new Error('Odoo did not say whether the record has history, so nothing was deleted.');
@@ -402,8 +412,9 @@ export async function markActivityDone(client: UpstreamClient, input: { activity
 }
 
 /**
- * Write an internal note in a record's chatter. A note is never sent to the record's customer or followers by mail
- * (subtype mail.mt_note), so nothing leaves the company.
+ * Write an internal note in a record's chatter, as Odoo's own Log note button does (subtype mail.mt_note). A note never
+ * goes to the customer or other outside followers; internal followers are told as each has chosen in Odoo, as for a note
+ * written in Odoo itself.
  */
 export async function logNote(client: UpstreamClient, input: { model: string; recordId: number; note: string }) {
   refuseWrite(input.model);
