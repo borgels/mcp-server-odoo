@@ -23,6 +23,23 @@ function sent(fetchImpl: { mock: { calls: unknown[][] } }) {
   }));
 }
 
+/** Routes for register_payment: a posted invoice, and a wizard on the manual method (5) beside a provider's (6). */
+function paymentRoutes(over: { wizard?: unknown; fields?: unknown } = {}): Record<string, Stub> {
+  return {
+    [at('account.move', 'read')]: { body: [{ id: 9, state: 'posted', move_type: 'out_invoice', payment_state: 'not_paid' }] },
+    [at('account.payment.register', 'fields_get')]: {
+      body: over.fields ?? { payment_method_line_id: { type: 'many2one' }, available_payment_method_line_ids: { type: 'many2many' }, payment_token_id: { type: 'many2one' } },
+    },
+    [at('account.payment.register', 'create')]: { body: [3] },
+    [at('account.payment.register', 'read')]: {
+      body: over.wizard ?? [{ id: 3, payment_method_line_id: [5, 'Manual'], available_payment_method_line_ids: [5, 6], payment_token_id: false }],
+    },
+    [at('account.payment.method.line', 'read')]: { body: [{ id: 5, code: 'manual' }, { id: 6, code: 'stripe' }] },
+    [at('account.payment.register', 'write')]: { body: true },
+    [at('account.payment.register', 'action_create_payments')]: { body: true },
+  };
+}
+
 async function call(name: string, input: GatewayJsonObject, routes: Record<string, Stub> = {}) {
   const { gw, fetchImpl } = gateway(routes);
   const result = await gw.callTool(name, input);
@@ -212,15 +229,34 @@ describe('money', () => {
     expect(draft.result.isError).toBe(true);
     expect(draft.requests.map(r => r.path)).toEqual(['account.move/read']);
 
-    const posted = await call('register_payment', { invoiceIds: [9] }, {
-      [at('account.move', 'read')]: { body: [{ id: 9, state: 'posted', move_type: 'out_invoice', payment_state: 'not_paid' }] },
-      [at('account.payment.register', 'create')]: { body: [3] },
-      [at('account.payment.register', 'action_create_payments')]: { body: true },
-    });
+    const posted = await call('register_payment', { invoiceIds: [9] }, paymentRoutes());
     expect(posted.result.isError, posted.text).toBeUndefined();
     const wizard = posted.requests.find(r => r.path === 'account.payment.register/create');
     expect(JSON.stringify(wizard?.body)).not.toMatch(/bank/);
     expect(posted.requests.map(r => r.path)).toContain('account.payment.register/action_create_payments');
+  });
+
+  it('registers a payment with the manual method only, and never with a saved card', async () => {
+    // Odoo proposes the provider's method (6) with a saved card: the server picks the manual one (5) and clears the card.
+    const ok = await call('register_payment', { invoiceIds: [9] }, paymentRoutes({
+      wizard: [{ id: 3, payment_method_line_id: [5, 'Manual'], available_payment_method_line_ids: [6, 5], payment_token_id: false }],
+    }));
+    expect(ok.result.isError, ok.text).toBeUndefined();
+    const write = ok.requests.find(r => r.path === 'account.payment.register/write');
+    expect(write?.body).toEqual({ ids: [3], vals: { payment_method_line_id: 5, payment_token_id: false } });
+    const paths = ok.requests.map(r => r.path);
+    expect(paths.indexOf('account.payment.register/write')).toBeLessThan(paths.indexOf('account.payment.register/action_create_payments'));
+
+    for (const [why, routes] of [
+      ['only a provider method', paymentRoutes({ wizard: [{ id: 3, payment_method_line_id: [6, 'Stripe'], available_payment_method_line_ids: [6], payment_token_id: false }] })],
+      ['a saved card is still used', paymentRoutes({ wizard: [{ id: 3, payment_method_line_id: [5, 'Manual'], available_payment_method_line_ids: [5], payment_token_id: [4, 'Card'] }] })],
+      ['still the provider method', paymentRoutes({ wizard: [{ id: 3, payment_method_line_id: [6, 'Stripe'], available_payment_method_line_ids: [5, 6], payment_token_id: false }] })],
+      ['no method field', paymentRoutes({ fields: { payment_token_id: { type: 'many2one' } } })],
+    ] as const) {
+      const refused = await call('register_payment', { invoiceIds: [9] }, routes);
+      expect(refused.result.isError, why).toBe(true);
+      expect(refused.requests.map(r => r.path), why).not.toContain('account.payment.register/action_create_payments');
+    }
   });
 
   it('has no input that names a receiver or a bank account on any tool', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-odoo",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "mcpName": "io.github.borgels/mcp-server-odoo",
   "description": "Unofficial MCP server for Odoo: sales, invoicing, purchase, inventory, CRM, projects and HR, with fixed limits.",
   "type": "module",

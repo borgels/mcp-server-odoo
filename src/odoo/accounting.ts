@@ -346,10 +346,22 @@ export async function creditInvoice(client: UpstreamClient, input: { invoiceId: 
   return { creditNotes: notes.map(invoiceOf) };
 }
 
+const NO_MANUAL_METHOD =
+  'Refused: the journal has no manual payment method, only one through a payment provider, which could charge a saved card. Register the payment in Odoo. Nothing was registered.';
+
+/** The id of a many2one value as Odoo reads it ([id, name] or false). */
+function m2oId(value: unknown): number | undefined {
+  if (Array.isArray(value) && typeof value[0] === 'number') return value[0];
+  return typeof value === 'number' ? value : undefined;
+}
+
 /**
  * Register a payment in the books against posted invoices or bills (account.payment.register), as the button in Odoo
  * does. Nothing is paid: money does not leave any account. The journal is the company's bank or cash journal; the
- * receiver's bank account is never chosen here.
+ * receiver's bank account is never chosen here. The payment method is always a manual one (a registration in the
+ * books): a method through a payment provider (Stripe, Adyen and the like) could charge the customer's saved card, so
+ * a saved card (payment_token_id) is never set, and the call is refused when only a provider's method is available or
+ * Odoo would still use a saved card. Checked on the wizard right before the payment is created.
  */
 export async function registerPayment(
   client: UpstreamClient,
@@ -365,6 +377,14 @@ export async function registerPayment(
     }
     if (m.payment_state === 'paid' || m.payment_state === 'in_payment') throw new Error('One of the invoices is already paid.');
   }
+  const fields = (await client.call<Record<string, unknown> | null>('account.payment.register', 'fields_get', {
+    allfields: ['payment_method_line_id', 'available_payment_method_line_ids', 'payment_token_id'],
+    attributes: ['type'],
+  })) ?? {};
+  if (!Object.hasOwn(fields, 'payment_method_line_id') || !Object.hasOwn(fields, 'available_payment_method_line_ids')) {
+    throw new Error('Refused: Odoo does not say which payment method it would use, so the payment is not registered here. Nothing was registered.');
+  }
+  const hasToken = Object.hasOwn(fields, 'payment_token_id');
   const context = { active_model: 'account.move', active_ids: input.invoiceIds, active_id: input.invoiceIds[0] };
   const wizardId = await createOne(
     client,
@@ -372,6 +392,25 @@ export async function registerPayment(
     given({ payment_date: input.paymentDate, amount: input.amount, journal_id: input.journalId, communication: input.memo }),
     context,
   );
+  const wizardFields = ['payment_method_line_id', 'available_payment_method_line_ids', ...(hasToken ? ['payment_token_id'] : [])];
+  const [wizard] = await readIds(client, 'account.payment.register', [wizardId], wizardFields);
+  const available = Array.isArray(wizard?.available_payment_method_line_ids)
+    ? wizard.available_payment_method_line_ids.filter((id): id is number => Number.isInteger(id))
+    : [];
+  const lines = await readIds(client, 'account.payment.method.line', available, ['code']);
+  // Only Odoo's manual method registers the payment in the books without asking a provider for money.
+  const manual = lines.filter(line => line.code === 'manual').map(line => line.id as number);
+  const current = m2oId(wizard?.payment_method_line_id);
+  const chosen = current !== undefined && manual.includes(current) ? current : manual[0];
+  if (chosen === undefined) throw new Error(NO_MANUAL_METHOD);
+  await client.call('account.payment.register', 'write', {
+    ids: [wizardId],
+    vals: { payment_method_line_id: chosen, ...(hasToken ? { payment_token_id: false } : {}) },
+  });
+  const [check] = await readIds(client, 'account.payment.register', [wizardId], wizardFields);
+  if (m2oId(check?.payment_method_line_id) !== chosen || (hasToken && check?.payment_token_id !== false)) {
+    throw new Error('Refused: Odoo would still use a saved card or another payment method, so the payment is not registered here. Nothing was registered.');
+  }
   await client.call('account.payment.register', 'action_create_payments', { ids: [wizardId], context });
   const after = await readIds(client, 'account.move', input.invoiceIds, MOVE_FIELDS);
   return { invoices: after.map(invoiceOf) };

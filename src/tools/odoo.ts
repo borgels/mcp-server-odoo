@@ -866,7 +866,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     name: 'odoo_register_payment',
     title: 'Register payment (Odoo)',
     description:
-      'Register in the books that posted invoices or bills are paid (fully, or the amount given), as the Register Payment button. No money is moved, and the receiving bank account is never chosen.',
+      "Register in the books that posted invoices or bills are paid (fully, or the amount given), as the Register Payment button. Always with Odoo's manual payment method: no money is moved, no saved card is charged, and the receiving bank account is never chosen. Refused when the journal has only a payment provider's method.",
     inputShape: {
       invoiceIds: idsInput('posted invoice', 50),
       paymentDate: dateInput.optional(),
@@ -878,7 +878,15 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     annotations: WRITE,
     returnsUpstreamContent: true,
     summary: 'Registered the payment.',
-    upstream: [op('account.move', 'read'), op('account.payment.register', 'create'), op('account.payment.register', 'action_create_payments')],
+    upstream: [
+      op('account.move', 'read'),
+      op('account.payment.register', 'fields_get'),
+      op('account.payment.register', 'create'),
+      op('account.payment.register', 'read'),
+      op('account.payment.method.line', 'read'),
+      op('account.payment.register', 'write'),
+      op('account.payment.register', 'action_create_payments'),
+    ],
     functions: ['payment.register'],
     handler: (client, input) => registerPayment(client, input),
   }),
