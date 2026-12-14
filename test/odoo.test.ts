@@ -263,3 +263,68 @@ describe('the person behind the key', () => {
     expect(requests.map(r => r.path)).toEqual(['hr.employee.public/search_read']);
   });
 });
+
+describe('each role stays in its own area', () => {
+  it('gives a vendor bill to no one asking for customer invoices: not its lines, not its totals', async () => {
+    const { result, text, requests } = await call('get_customer_invoice', { invoiceId: 5 }, {
+      [at('account.move', 'read')]: { body: [{ id: 5, move_type: 'in_invoice', name: 'BILL/1', invoice_line_ids: [9], amount_total: 900 }] },
+    });
+    expect(result.isError).toBe(true);
+    expect(text).not.toContain('BILL/1');
+    expect(requests.map(r => r.path)).toEqual(['account.move/read']);
+  });
+
+  it('reads a customer invoice with its lines', async () => {
+    const { result, requests } = await call('get_customer_invoice', { invoiceId: 5 }, {
+      [at('account.move', 'read')]: { body: [{ id: 5, move_type: 'out_invoice', name: 'INV/1', invoice_line_ids: [9] }] },
+      [at('account.move.line', 'read')]: { body: [{ id: 9, name: 'Line' }] },
+    });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    expect(requests.map(r => r.path)).toEqual(['account.move/read', 'account.move.line/read']);
+  });
+
+  it('lists customer invoices and credit notes only, and refuses to be asked for vendor bills', async () => {
+    const { requests } = await call('list_customer_invoices', {}, { [at('account.move', 'search_read')]: { body: [] } });
+    expect(JSON.stringify(requests[0]?.body.domain)).toContain('["move_type","in",["out_invoice","out_refund"]]');
+    for (const types of [['in_invoice'], ['in_refund'], ['out_invoice', 'in_invoice']]) {
+      const refused = await call('list_customer_invoices', { types });
+      expect(refused.result.isError, JSON.stringify(types)).toBe(true);
+      expect(refused.requests).toEqual([]);
+    }
+  });
+
+  it("refuses a note or an activity on another area's record before anything is sent", async () => {
+    for (const [name, input] of <Array<[string, GatewayJsonObject]>>[
+      ['log_hr_note', { model: 'account.move', recordId: 1, note: 'x' }],
+      ['log_sales_note', { model: 'hr.leave', recordId: 1, note: 'x' }],
+      ['log_hr_note', { model: 'hr.employee', recordId: 1, note: 'x' }],
+      ['log_project_note', { model: 'res.partner', recordId: 1, note: 'x' }],
+      ['schedule_hr_activity', { model: 'account.move', recordId: 1, summary: 'x' }],
+      ['schedule_purchase_activity', { model: 'hr.leave', recordId: 1, summary: 'x' }],
+    ]) {
+      const { result, requests } = await call(name, input);
+      expect(result.isError, name).toBe(true);
+      expect(requests, name).toEqual([]);
+    }
+  });
+
+  it("never finishes an activity on another area's record", async () => {
+    const { result, requests } = await call('mark_hr_activity_done', { activityId: 3 }, {
+      [at('mail.activity', 'read')]: { body: [{ id: 3, res_model: 'account.move' }] },
+    });
+    expect(result.isError).toBe(true);
+    expect(requests.map(r => r.path)).toEqual(['mail.activity/read']);
+  });
+
+  it("finishes an activity on the area's own record, and writes a note on it", async () => {
+    const done = await call('mark_hr_activity_done', { activityId: 3 }, {
+      [at('mail.activity', 'read')]: { body: [{ id: 3, res_model: 'hr.leave' }] },
+      [at('mail.activity', 'action_feedback')]: { body: true },
+    });
+    expect(done.result.isError, done.text).toBeUndefined();
+    expect(done.requests.map(r => r.path)).toEqual(['mail.activity/read', 'mail.activity/action_feedback']);
+    const note = await call('log_hr_note', { model: 'hr.leave', recordId: 1, note: 'Talked' }, { [at('hr.leave', 'message_post')]: { body: [12] } });
+    expect(note.result.isError, note.text).toBeUndefined();
+    expect(note.requests.map(r => r.path)).toEqual(['hr.leave/message_post']);
+  });
+});

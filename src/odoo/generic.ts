@@ -437,3 +437,45 @@ export async function findUsers(client: UpstreamClient, input: { query?: string;
 }
 
 export const userListShape = { users: z.array(z.object({ id: z.string(), name: z.string().nullable() }).strict()), more: z.boolean() };
+
+/**
+ * The models each area works with, for the activity and note tools of that area. A role is given the tools of its own
+ * area only, so an activity or a note can never reach a record of another area (an HR note on an invoice) even though
+ * every call goes as the same Odoo user.
+ */
+export const ACTIVITY_AREAS = {
+  sales: ['sale.order', 'crm.lead', 'res.partner'],
+  accounting: ['account.move', 'res.partner'],
+  purchase: ['purchase.order', 'stock.picking', 'product.template', 'product.product', 'res.partner'],
+  project: ['project.project', 'project.task'],
+  hr: ['hr.leave', 'hr.expense'],
+} as const satisfies Record<string, readonly string[]>;
+export type ActivityArea = keyof typeof ACTIVITY_AREAS;
+
+function refuseOutsideArea(area: ActivityArea, model: unknown): void {
+  if (typeof model !== 'string' || !(ACTIVITY_AREAS[area] as readonly string[]).includes(model)) {
+    throw new Error('Only a record of this area can be given an activity or a note here; nothing was changed.');
+  }
+}
+
+export async function scheduleAreaActivity(
+  client: UpstreamClient,
+  area: ActivityArea,
+  input: { model: string; recordId: number; summary: string; deadline?: string; note?: string; assignToUserId?: number; activityTypeId?: number },
+) {
+  refuseOutsideArea(area, input.model);
+  return scheduleActivity(client, input);
+}
+
+/** Mark an activity done, only when it is on a record of the area: read first, refused before anything is changed. */
+export async function markAreaActivityDone(client: UpstreamClient, area: ActivityArea, input: { activityId: number; feedback?: string }) {
+  const [activity] = records(await client.call('mail.activity', 'read', { ids: [input.activityId], fields: ['res_model'] }));
+  if (!activity) throw new Error('No activity with that id was found, or the user cannot see it.');
+  refuseOutsideArea(area, activity.res_model);
+  return markActivityDone(client, input);
+}
+
+export async function logAreaNote(client: UpstreamClient, area: ActivityArea, input: { model: string; recordId: number; note: string }) {
+  refuseOutsideArea(area, input.model);
+  return logNote(client, input);
+}

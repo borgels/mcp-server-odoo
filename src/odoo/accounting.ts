@@ -185,10 +185,18 @@ export async function listInvoices(
   return { invoices: rows.map(invoiceOf), more };
 }
 
-export async function getInvoice(client: UpstreamClient, input: { invoiceId: number }) {
+/** The customer side only: invoices and credit notes to customers, never vendor bills. */
+export const CUSTOMER_MOVE_TYPES = ['out_invoice', 'out_refund'] as const;
+export const customerMoveTypeInput = z.enum(CUSTOMER_MOVE_TYPES);
+
+export async function getInvoice(client: UpstreamClient, input: { invoiceId: number }, customerOnly = false) {
   const move = await readOne(client, 'account.move', input.invoiceId, MOVE_FIELDS);
   if (!(MOVE_TYPES as readonly unknown[]).includes(move.move_type)) {
     throw new Error('That record is a journal entry, not an invoice, credit note or bill.');
+  }
+  // Nothing of a vendor bill is given: not its lines, not its totals.
+  if (customerOnly && !(CUSTOMER_MOVE_TYPES as readonly unknown[]).includes(move.move_type)) {
+    throw new Error('That record is a vendor bill, not a customer invoice or credit note.');
   }
   const lineIds = Array.isArray(move.invoice_line_ids) ? (move.invoice_line_ids as number[]) : [];
   const lines = await readIds(client, 'account.move.line', lineIds.slice(0, 500), LINE_FIELDS);
