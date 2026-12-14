@@ -307,30 +307,37 @@ export async function logTimesheets(client: UpstreamClient, input: { items: Time
   });
 }
 
-export async function updateTimesheet(client: UpstreamClient, input: Partial<TimesheetRow> & { timesheetId: number }) {
-  const { timesheetId, ...rest } = input;
-  const vals = given({ date: rest.date, unit_amount: rest.hours, project_id: rest.projectId, task_id: rest.taskId, name: rest.description });
-  if (Object.keys(vals).length === 0) throw new Error('Give at least one field to change.');
-  await client.call('account.analytic.line', 'write', { ids: [timesheetId], vals });
-  return timesheetOf(await readOne(client, 'account.analytic.line', timesheetId, TIMESHEET_FIELDS));
-}
-
 /**
- * Delete a timesheet line that is not invoiced and not validated. Odoo's own fields for that exist only with the apps
- * that use them (Sales timesheets, validation in Odoo Enterprise); a field that exists must say not invoiced and not
- * validated. Checked right before deleting.
+ * Throws unless the line is a timesheet line that is not invoiced and not validated (approved). Odoo's own fields for
+ * that exist only with the apps that use them (Sales timesheets, validation in Odoo Enterprise); a field that exists
+ * must say not invoiced and not validated. Called right before the line is changed or deleted.
  */
-export async function deleteTimesheet(client: UpstreamClient, input: { timesheetId: number }) {
+async function assertTimesheetOpen(client: UpstreamClient, timesheetId: number, change: 'changed' | 'deleted'): Promise<void> {
   const fields = (await client.call<Record<string, unknown> | null>('account.analytic.line', 'fields_get', {
     allfields: ['timesheet_invoice_id', 'validated'],
     attributes: ['type'],
   })) ?? {};
   const extra = ['timesheet_invoice_id', 'validated'].filter(f => Object.hasOwn(fields, f));
-  const [line] = await readIds(client, 'account.analytic.line', [input.timesheetId], ['project_id', ...extra]);
+  const [line] = await readIds(client, 'account.analytic.line', [timesheetId], ['project_id', ...extra]);
   if (!line || line.project_id === false) throw new Error('No timesheet line with that id was found.');
-  if ((extra.includes('timesheet_invoice_id') && line.timesheet_invoice_id) || (extra.includes('validated') && line.validated === true)) {
-    throw new Error('The line is invoiced or validated and cannot be deleted.');
+  if ((extra.includes('timesheet_invoice_id') && line.timesheet_invoice_id) || (extra.includes('validated') && line.validated !== false)) {
+    throw new Error(`The line is invoiced or validated and cannot be ${change}.`);
   }
+}
+
+/** Correct a timesheet line that is not invoiced and not validated, checked right before the change. */
+export async function updateTimesheet(client: UpstreamClient, input: Partial<TimesheetRow> & { timesheetId: number }) {
+  const { timesheetId, ...rest } = input;
+  const vals = given({ date: rest.date, unit_amount: rest.hours, project_id: rest.projectId, task_id: rest.taskId, name: rest.description });
+  if (Object.keys(vals).length === 0) throw new Error('Give at least one field to change.');
+  await assertTimesheetOpen(client, timesheetId, 'changed');
+  await client.call('account.analytic.line', 'write', { ids: [timesheetId], vals });
+  return timesheetOf(await readOne(client, 'account.analytic.line', timesheetId, TIMESHEET_FIELDS));
+}
+
+/** Delete a timesheet line that is not invoiced and not validated, checked right before deleting. */
+export async function deleteTimesheet(client: UpstreamClient, input: { timesheetId: number }) {
+  await assertTimesheetOpen(client, input.timesheetId, 'deleted');
   await client.call('account.analytic.line', 'unlink', { ids: [input.timesheetId] });
   return { deleted: true, id: String(input.timesheetId) };
 }
