@@ -109,6 +109,43 @@ describe('what is never changed', () => {
   });
 });
 
+describe('timesheet lines', () => {
+  const fieldsGet = { body: { timesheet_invoice_id: { type: 'many2one' }, validated: { type: 'boolean' } } };
+  const line = { id: 1, project_id: [3, 'Kunde A'], timesheet_invoice_id: false, validated: false, date: '2026-12-10', unit_amount: 2, name: 'x' };
+
+  it('corrects a line that is not invoiced or validated, checked right before the change', async () => {
+    const { result, requests } = await call('update_timesheet', { timesheetId: 1, hours: 3 }, {
+      [at('account.analytic.line', 'fields_get')]: fieldsGet,
+      [at('account.analytic.line', 'read')]: { body: [line] },
+      [at('account.analytic.line', 'write')]: { body: true },
+    });
+    expect(result.isError).toBeUndefined();
+    expect(requests.map(r => r.path)).toEqual([
+      'account.analytic.line/fields_get',
+      'account.analytic.line/read',
+      'account.analytic.line/write',
+      'account.analytic.line/read',
+    ]);
+  });
+
+  it('never changes or deletes a line that is validated or invoiced', async () => {
+    for (const [name, input] of [['update_timesheet', { timesheetId: 1, hours: 3 }], ['delete_timesheet', { timesheetId: 1 }]] as const) {
+      for (const locked of [{ validated: true }, { timesheet_invoice_id: [9, 'INV/2026/0001'] }, { validated: undefined }]) {
+        const { result, text, requests } = await call(name, input, {
+          [at('account.analytic.line', 'fields_get')]: fieldsGet,
+          [at('account.analytic.line', 'read')]: { body: [{ ...line, ...locked }] },
+          [at('account.analytic.line', 'write')]: { body: true },
+          [at('account.analytic.line', 'unlink')]: { body: true },
+        });
+        expect(result.isError, `${name} ${JSON.stringify(locked)}`).toBe(true);
+        expect(text).toContain('invoiced or validated');
+        expect(requests.map(r => r.path)).not.toContain('account.analytic.line/write');
+        expect(requests.map(r => r.path)).not.toContain('account.analytic.line/unlink');
+      }
+    }
+  });
+});
+
 describe('deleting', () => {
   it('deletes a quotation that is still a draft, and nothing else', async () => {
     const draft = await call('delete_records', { model: 'sale.order', ids: [1] }, {

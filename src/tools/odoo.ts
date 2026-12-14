@@ -1430,13 +1430,13 @@ export const ODOO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'odoo_update_timesheet',
     title: 'Correct timesheet line (Odoo)',
-    description: "Correct a timesheet line's date, hours, project, task or description.",
+    description: "Correct a timesheet line's date, hours, project, task or description. Only a line that is not invoiced or validated (approved); checked right before the change.",
     inputShape: { timesheetId: idInput('timesheet line'), ...partialOf(timesheetRow.shape) },
     outputShape: { ...timesheetShape.shape },
     annotations: WRITE,
     returnsUpstreamContent: true,
     summary: 'Corrected the line.',
-    upstream: [op('account.analytic.line', 'write'), op('account.analytic.line', 'read')],
+    upstream: [op('account.analytic.line', 'fields_get'), op('account.analytic.line', 'read'), op('account.analytic.line', 'write')],
     // Correcting time is none of the business functions.
     functions: [],
     handler: (client, input) => updateTimesheet(client, input),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- `update_timesheet` corrects only a line that is not invoiced and not validated (approved), as `delete_timesheet` deletes only such a line: the line is read right before the change, and a line that is validated or on an invoice is refused before anything is written. Where Odoo has the validation field, a line that does not say it is not validated is refused too, for both tools.
+
 ## 0.1.2
 
 - `list_customer_invoices` and `get_customer_invoice`: customer invoices and credit notes only. A vendor bill is refused before any of it is returned, so a sales role can be given these without seeing what suppliers bill.
