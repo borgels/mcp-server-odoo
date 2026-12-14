@@ -441,12 +441,13 @@ export const userListShape = { users: z.array(z.object({ id: z.string(), name: z
 /**
  * The models each area works with, for the activity and note tools of that area. A role is given the tools of its own
  * area only, so an activity or a note can never reach a record of another area (an HR note on an invoice) even though
- * every call goes as the same Odoo user.
+ * every call goes as the same Odoo user. No model is in two areas, so an activity on one area's record is never another
+ * area's: contacts, which every area uses, have no area tools.
  */
 export const ACTIVITY_AREAS = {
-  sales: ['sale.order', 'crm.lead', 'res.partner'],
-  accounting: ['account.move', 'res.partner'],
-  purchase: ['purchase.order', 'stock.picking', 'product.template', 'product.product', 'res.partner'],
+  sales: ['sale.order', 'crm.lead'],
+  accounting: ['account.move'],
+  purchase: ['purchase.order', 'stock.picking', 'product.template', 'product.product'],
   project: ['project.project', 'project.task'],
   hr: ['hr.leave', 'hr.expense'],
 } as const satisfies Record<string, readonly string[]>;
@@ -467,7 +468,12 @@ export async function scheduleAreaActivity(
   return scheduleActivity(client, input);
 }
 
-/** Mark an activity done, only when it is on a record of the area: read first, refused before anything is changed. */
+/**
+ * Mark an activity done, only when it is on a record of the area: read first, refused before anything is changed. Odoo
+ * finishes an activity by id, so the check and the change are two calls. Which record an activity is on is never changed
+ * through this server (the generic tools never write mail models), and Odoo's own screens do not move an activity to
+ * another record; only someone with direct rights in Odoo could do it between the two calls, and they need no tool here.
+ */
 export async function markAreaActivityDone(client: UpstreamClient, area: ActivityArea, input: { activityId: number; feedback?: string }) {
   const [activity] = records(await client.call('mail.activity', 'read', { ids: [input.activityId], fields: ['res_model'] }));
   if (!activity) throw new Error('No activity with that id was found, or the user cannot see it.');

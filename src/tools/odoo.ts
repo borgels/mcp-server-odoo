@@ -308,9 +308,9 @@ const listInput = { limit: limitInput, offset: offsetInput };
 const lines = <T extends z.ZodType>(row: T, max = 100) => z.array(row).min(1).max(max);
 
 const AREA_WORDS: Record<ActivityArea, { word: string; title: string; records: string }> = {
-  sales: { word: 'sales', title: 'sales', records: 'a quotation or sales order, a lead or a contact' },
-  accounting: { word: 'accounting', title: 'accounting', records: 'an invoice, credit note or bill, or a contact' },
-  purchase: { word: 'purchase', title: 'purchase and inventory', records: 'a purchase order, a transfer, a product or a contact' },
+  sales: { word: 'sales', title: 'sales', records: 'a quotation, a sales order or a lead' },
+  accounting: { word: 'accounting', title: 'accounting', records: 'an invoice, credit note or bill' },
+  purchase: { word: 'purchase', title: 'purchase and inventory', records: 'a purchase order, a transfer or a product' },
   project: { word: 'project', title: 'project', records: 'a project or a task' },
   hr: { word: 'hr', title: 'HR', records: 'a time off request or an expense' },
 };
@@ -361,7 +361,7 @@ function areaTools(area: ActivityArea): ToolDefinition[] {
     defineTool({
       name: `odoo_log_${word}_note`,
       title: `Write ${title} note (Odoo)`,
-      description: `Write an internal note in the chatter of ${what}. A note is never mailed to the customer or followers.`,
+      description: `Write an internal note in the chatter of ${what}. A note never goes to the customer or other outside followers; internal followers are told as each has chosen in Odoo.`,
       inputShape: { model: areaModel, recordId: idInput('record'), note: shortText(10_000) },
       outputShape: { id: z.string().nullable() },
       annotations: CREATE,
@@ -1724,7 +1724,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'odoo_log_note',
     title: 'Write internal note (Odoo)',
-    description: "Write an internal note in a record's chatter. A note is never mailed to the customer or followers.",
+    description: "Write an internal note in a record's chatter. A note never goes to the customer or other outside followers; internal followers are told as each has chosen in Odoo.",
     inputShape: { model: modelName, recordId: idInput('record'), note: shortText(10_000) },
     outputShape: { id: z.string().nullable() },
     annotations: CREATE,

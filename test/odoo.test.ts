@@ -299,6 +299,8 @@ describe('each role stays in its own area', () => {
       ['log_sales_note', { model: 'hr.leave', recordId: 1, note: 'x' }],
       ['log_hr_note', { model: 'hr.employee', recordId: 1, note: 'x' }],
       ['log_project_note', { model: 'res.partner', recordId: 1, note: 'x' }],
+      ['log_sales_note', { model: 'res.partner', recordId: 1, note: 'x' }],
+      ['schedule_accounting_activity', { model: 'res.partner', recordId: 1, summary: 'x' }],
       ['schedule_hr_activity', { model: 'account.move', recordId: 1, summary: 'x' }],
       ['schedule_purchase_activity', { model: 'hr.leave', recordId: 1, summary: 'x' }],
     ]) {
@@ -306,6 +308,13 @@ describe('each role stays in its own area', () => {
       expect(result.isError, name).toBe(true);
       expect(requests, name).toEqual([]);
     }
+  });
+
+  it('puts no model in two areas, so no area can reach what another works on', async () => {
+    const { ACTIVITY_AREAS } = await import('../src/odoo/generic.js');
+    const all = Object.values(ACTIVITY_AREAS).flat();
+    expect(new Set(all).size).toBe(all.length);
+    expect(all).not.toContain('res.partner');
   });
 
   it("never finishes an activity on another area's record", async () => {
