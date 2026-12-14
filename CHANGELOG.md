@@ -2,7 +2,7 @@
 
 ## 0.1.4
 
-- `register_payment` always uses Odoo's manual payment method, a registration in the books: a method through a payment provider (Stripe, Adyen and the like) could charge the customer's saved card. The wizard is read right before the payment is created; the manual method is chosen, a saved card (`payment_token_id`) is cleared, and the call is refused, with nothing registered, when the journal has only a provider's method, when Odoo would still use a saved card or another method, or when Odoo does not say which method it would use.
+- `register_payment` always uses Odoo's manual payment method, a registration in the books: a method through a payment provider (Stripe, Adyen and the like) could charge the customer's saved card. The wizard is read right before the payment is created; the manual method is chosen, a saved card (`payment_token_id`) is cleared, and the call is refused, with nothing registered, when the journal has only a provider's method, when Odoo would still use a saved card or another method, or when Odoo does not say which method it would use. Money in and money out (an invoice with a credit note, say) are registered in separate calls: Odoo would pick the journal's first method for the other direction, so a call with both is refused before anything is made.
 
 ## 0.1.3
 

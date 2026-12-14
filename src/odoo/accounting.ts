@@ -349,6 +349,9 @@ export async function creditInvoice(client: UpstreamClient, input: { invoiceId: 
 const NO_MANUAL_METHOD =
   'Refused: the journal has no manual payment method, only one through a payment provider, which could charge a saved card. Register the payment in Odoo. Nothing was registered.';
 
+/** Moves paid by money coming in; the others (vendor bills, customer credit notes) are paid by money going out. */
+const INBOUND_TYPES: ReadonlySet<string> = new Set(['out_invoice', 'in_refund', 'out_receipt']);
+
 /** The id of a many2one value as Odoo reads it ([id, name] or false). */
 function m2oId(value: unknown): number | undefined {
   if (Array.isArray(value) && typeof value[0] === 'number') return value[0];
@@ -376,6 +379,12 @@ export async function registerPayment(
       throw new Error('A payment is registered only against posted invoices, credit notes or bills.');
     }
     if (m.payment_state === 'paid' || m.payment_state === 'in_payment') throw new Error('One of the invoices is already paid.');
+  }
+  // Payments in both directions (an invoice and a credit note) make Odoo pick the journal's first method for the other
+  // direction, which may be a provider's: only one direction per call, so the manual method checked below is the one used.
+  const directions = new Set(moves.map(m => (INBOUND_TYPES.has(String(m.move_type)) ? 'in' : 'out')));
+  if (directions.size > 1) {
+    throw new Error('Refused: register money in and money out separately, for example invoices in one call and credit notes in another. Nothing was registered.');
   }
   const fields = (await client.call<Record<string, unknown> | null>('account.payment.register', 'fields_get', {
     allfields: ['payment_method_line_id', 'available_payment_method_line_ids', 'payment_token_id'],

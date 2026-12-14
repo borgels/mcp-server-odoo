@@ -257,6 +257,15 @@ describe('money', () => {
       expect(refused.result.isError, why).toBe(true);
       expect(refused.requests.map(r => r.path), why).not.toContain('account.payment.register/action_create_payments');
     }
+    // An invoice and a credit note together would be paid in both directions: refused before the wizard is made.
+    const mixed = await call('register_payment', { invoiceIds: [9, 10] }, {
+      ...paymentRoutes(),
+      [at('account.move', 'read')]: {
+        body: [{ id: 9, state: 'posted', move_type: 'out_invoice', payment_state: 'not_paid' }, { id: 10, state: 'posted', move_type: 'out_refund', payment_state: 'not_paid' }],
+      },
+    });
+    expect(mixed.result.isError).toBe(true);
+    expect(mixed.requests.map(r => r.path)).toEqual(['account.move/read']);
   });
 
   it('has no input that names a receiver or a bank account on any tool', async () => {
