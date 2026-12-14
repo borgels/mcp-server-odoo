@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- `list_customer_invoices` and `get_customer_invoice`: customer invoices and credit notes only. A vendor bill is refused before any of it is returned, so a sales role can be given these without seeing what suppliers bill.
+- Activities and notes per area (`sales`, `accounting`, `purchase`, `project`, `hr`): `schedule_<area>_activity`, `mark_<area>_activity_done` and `log_<area>_note` take only the area's own models (no model is in two areas; contacts have none), and an activity is marked done only when it is on one of them (read first, refused before anything is changed). A role given its own area's tools can never plan, finish or note anything on another area's records. The broad `schedule_activity`, `mark_activity_done` and `log_note` stay for a host that gives them to no narrow role.
+
 ## 0.1.1
 
 - Embedded with the host's own fetch, the gateway resolves the Odoo address before every request and sends nothing to a private or local network (the pinned lookup only applies to its own fetch). The lookup counts against the attempt's timeout. A host that must stop DNS rebinding pins its own fetch, or gives none.

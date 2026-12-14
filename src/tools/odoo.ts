@@ -35,8 +35,13 @@ import {
   findUsers,
   listModels,
   listMyActivities,
+  ACTIVITY_AREAS,
+  logAreaNote,
   logNote,
   markActivityDone,
+  markAreaActivityDone,
+  scheduleAreaActivity,
+  type ActivityArea,
   modelListShape,
   readRecords,
   scheduleActivity,
@@ -83,6 +88,8 @@ import {
   listPaymentJournals,
   listTaxes,
   moveTypeInput,
+  CUSTOMER_MOVE_TYPES,
+  customerMoveTypeInput,
   postInvoices,
   registerPayment,
   taxListShape,
@@ -299,6 +306,73 @@ const WRITE = WRITE_TOOL_ANNOTATIONS;
 
 const listInput = { limit: limitInput, offset: offsetInput };
 const lines = <T extends z.ZodType>(row: T, max = 100) => z.array(row).min(1).max(max);
+
+const AREA_WORDS: Record<ActivityArea, { word: string; title: string; records: string }> = {
+  sales: { word: 'sales', title: 'sales', records: 'a quotation, a sales order or a lead' },
+  accounting: { word: 'accounting', title: 'accounting', records: 'an invoice, credit note or bill' },
+  purchase: { word: 'purchase', title: 'purchase and inventory', records: 'a purchase order, a transfer or a product' },
+  project: { word: 'project', title: 'project', records: 'a project or a task' },
+  hr: { word: 'hr', title: 'HR', records: 'a time off request or an expense' },
+};
+
+/**
+ * The activity and note tools of one area: the model is one of the area's own, and an activity is marked done only when
+ * it is on a record of the area. A role gets the tools of its own area, so no narrow role can plan, finish or note
+ * anything on another area's records.
+ */
+function areaTools(area: ActivityArea): ToolDefinition[] {
+  const { word, title, records: what } = AREA_WORDS[area];
+  const models = ACTIVITY_AREAS[area];
+  const areaModel = z.enum(models as unknown as [string, ...string[]]).describe(`One of ${models.join(', ')}.`);
+  return [
+    defineTool({
+      name: `odoo_schedule_${word}_activity`,
+      title: `Plan ${title} activity (Odoo)`,
+      description: `Plan a to-do or call on ${what}, for yourself or a colleague.`,
+      inputShape: {
+        model: areaModel,
+        recordId: idInput('record'),
+        summary: shortText(300),
+        deadline: dateInput.optional(),
+        note: shortText(5000).optional(),
+        assignToUserId: idInput('user').optional(),
+        activityTypeId: idInput('activity type').optional(),
+      },
+      outputShape: { id: z.string() },
+      annotations: CREATE,
+      returnsUpstreamContent: false,
+      summary: 'Planned the activity.',
+      upstream: [op('ir.model', 'search_read'), op('mail.activity', 'create')],
+      functions: [],
+      handler: (client, input) => scheduleAreaActivity(client, area, input),
+    }),
+    defineTool({
+      name: `odoo_mark_${word}_activity_done`,
+      title: `Mark ${title} activity done (Odoo)`,
+      description: `Mark a planned activity on ${what} done, with optional feedback. An activity on anything else is refused.`,
+      inputShape: { activityId: idInput('activity'), feedback: shortText(2000).optional() },
+      annotations: WRITE,
+      returnsUpstreamContent: false,
+      summary: 'Marked the activity done.',
+      upstream: [op('mail.activity', 'read'), op('mail.activity', 'action_feedback')],
+      functions: [],
+      handler: (client, input) => markAreaActivityDone(client, area, input),
+    }),
+    defineTool({
+      name: `odoo_log_${word}_note`,
+      title: `Write ${title} note (Odoo)`,
+      description: `Write an internal note in the chatter of ${what}. A note never goes to the customer or other outside followers; internal followers are told as each has chosen in Odoo.`,
+      inputShape: { model: areaModel, recordId: idInput('record'), note: shortText(10_000) },
+      outputShape: { id: z.string().nullable() },
+      annotations: CREATE,
+      returnsUpstreamContent: false,
+      summary: 'Wrote the note.',
+      upstream: models.map(model => op(model, 'message_post')),
+      functions: [],
+      handler: (client, input) => logAreaNote(client, area, input),
+    }),
+  ];
+}
 
 export const ODOO_TOOLS: ToolDefinition[] = [
   // --- Connection ---
@@ -610,6 +684,45 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     upstream: [op('account.move', 'read'), op('account.move.line', 'read')],
     functions: [],
     handler: (client, input) => getInvoice(client, input),
+  }),
+  defineTool({
+    name: 'odoo_list_customer_invoices',
+    title: 'List customer invoices (Odoo)',
+    description:
+      'Customer invoices and credit notes only, never vendor bills, by state (default posted), payment, customer, invoice date, due date or number; overdue ones with overdue: true.',
+    inputShape: {
+      types: z.array(customerMoveTypeInput).max(2).optional().describe('Default out_invoice and out_refund.'),
+      state: z.array(z.enum(['draft', 'posted', 'cancel'])).max(3).optional().describe('Default posted.'),
+      paymentState: z.array(z.enum(['not_paid', 'in_payment', 'paid', 'partial', 'reversed'])).max(5).optional(),
+      partnerId: idInput('customer').optional(),
+      overdue: z.boolean().optional(),
+      from: dateInput.optional().describe('Invoice date from.'),
+      to: dateInput.optional(),
+      dueFrom: dateInput.optional().describe('Due date from.'),
+      dueTo: dateInput.optional(),
+      query: shortText(200).optional().describe('Number, reference or payment reference.'),
+      ...listInput,
+    },
+    outputShape: invoiceListShape,
+    annotations: READ,
+    returnsUpstreamContent: true,
+    summary: 'Listed customer invoices.',
+    upstream: [op('account.move', 'search_read')],
+    functions: [],
+    handler: (client, input) => listInvoices(client, { ...input, types: input.types?.length ? input.types : [...CUSTOMER_MOVE_TYPES] }),
+  }),
+  defineTool({
+    name: 'odoo_get_customer_invoice',
+    title: 'Get customer invoice (Odoo)',
+    description: 'One customer invoice or credit note with its lines, totals, due date and what is still unpaid. A vendor bill is refused.',
+    inputShape: { invoiceId: idInput('invoice') },
+    outputShape: invoiceDetailShape,
+    annotations: READ,
+    returnsUpstreamContent: true,
+    summary: 'Fetched the invoice.',
+    upstream: [op('account.move', 'read'), op('account.move.line', 'read')],
+    functions: [],
+    handler: (client, input) => getInvoice(client, input, true),
   }),
   defineTool({
     name: 'odoo_receivables',
@@ -1611,7 +1724,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'odoo_log_note',
     title: 'Write internal note (Odoo)',
-    description: "Write an internal note in a record's chatter. A note is never mailed to the customer or followers.",
+    description: "Write an internal note in a record's chatter. A note never goes to the customer or other outside followers; internal followers are told as each has chosen in Odoo.",
     inputShape: { model: modelName, recordId: idInput('record'), note: shortText(10_000) },
     outputShape: { id: z.string().nullable() },
     annotations: CREATE,
@@ -1622,6 +1735,7 @@ export const ODOO_TOOLS: ToolDefinition[] = [
     functions: [],
     handler: (client, input) => logNote(client, input),
   }),
+  ...(Object.keys(ACTIVITY_AREAS) as ActivityArea[]).flatMap(areaTools),
 
   // --- Any model ---
   defineTool({
