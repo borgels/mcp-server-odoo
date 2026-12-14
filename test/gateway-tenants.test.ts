@@ -314,7 +314,7 @@ const RECORD = {
 
 /** What differs from RECORD for a tool whose check wants another state or owner. */
 const RECORD_FOR: Record<string, Record<string, unknown>> = {
-  register_payment: { state: 'posted' },
+  register_payment: { state: 'posted', payment_method_line_id: [1, 'Manual'], available_payment_method_line_ids: [1], code: 'manual', payment_token_id: false },
   mark_sales_activity_done: { res_model: 'crm.lead' },
   mark_accounting_activity_done: { res_model: 'account.move' },
   mark_purchase_activity_done: { res_model: 'purchase.order' },
@@ -339,7 +339,7 @@ const odooStandIn = vi.fn(async (url: string | URL | Request) => {
   // No history in the chatter, so a draft may be deleted.
   if (method === 'search_count') return Response.json(path.includes('/mail.message/') ? 0 : 1);
   if (method === 'fields_get') {
-    return Response.json({ name: { type: 'char' }, receipt_status: { type: 'selection' }, timesheet_invoice_id: { type: 'many2one' } });
+    return Response.json({ name: { type: 'char' }, receipt_status: { type: 'selection' }, timesheet_invoice_id: { type: 'many2one' }, payment_method_line_id: { type: 'many2one' }, available_payment_method_line_ids: { type: 'many2many' }, payment_token_id: { type: 'many2one' } });
   }
   if (method === 'create') return Response.json([1]);
   if (method === 'create_invoices' || method === 'action_create_invoice' || method === 'refund_moves') return Response.json({ res_id: 1, res_model: 'account.move' });
